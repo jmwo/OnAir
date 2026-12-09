@@ -1354,7 +1354,22 @@ if(DECT2_BUILD_APP)
           set(_ak_err "no linker (CMAKE_LINKER)")
         elseif(APPLE)
           file(WRITE ${CMAKE_BINARY_DIR}/a11y/accesskit_exports.txt "_accesskit_*\n")
-          execute_process(COMMAND ${CMAKE_LINKER} -r -arch ${_ak_arch} -all_load -exported_symbols_list ${CMAKE_BINARY_DIR}/a11y/accesskit_exports.txt
+          set(_ak_sdk "${CMAKE_OSX_SYSROOT}")
+          if(NOT _ak_sdk)
+            set(_ak_sdk macosx)
+          endif()
+          execute_process(COMMAND xcrun --sdk "${_ak_sdk}" --show-sdk-version
+                          OUTPUT_VARIABLE _ak_sdk_version OUTPUT_STRIP_TRAILING_WHITESPACE
+                          ERROR_VARIABLE _ak_out RESULT_VARIABLE _ak_rc)
+          set(_ak_platform_args "")
+          if(_ak_rc EQUAL 0 AND _ak_sdk_version MATCHES "^[0-9]+(\\.[0-9]+)*$")
+            set(_ak_min_version "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+            if(NOT _ak_min_version)
+              set(_ak_min_version "${_ak_sdk_version}")
+            endif()
+            set(_ak_platform_args -platform_version macos "${_ak_min_version}" "${_ak_sdk_version}")
+          endif()
+          execute_process(COMMAND ${CMAKE_LINKER} -r -arch ${_ak_arch} ${_ak_platform_args} -all_load -exported_symbols_list ${CMAKE_BINARY_DIR}/a11y/accesskit_exports.txt
                                   ${_ak_lib} -o ${_ak_pre}
                           RESULT_VARIABLE _ak_rc OUTPUT_VARIABLE _ak_out ERROR_VARIABLE _ak_out)
           if(NOT _ak_rc EQUAL 0)

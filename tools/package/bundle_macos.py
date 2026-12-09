@@ -19,7 +19,12 @@ def run(*a):
 
 def deps(path):
     out = run("otool", "-L", path).splitlines()[1:]
-    return [l.strip().split(" (")[0] for l in out if l.strip()]
+    names = [l.strip().split(" (")[0] for l in out if l.strip()]
+    # otool -L lists a dylib's own install name before its dependencies.
+    install_names = run("otool", "-D", path).splitlines()[1:]
+    if names and install_names and names[0] == install_names[0].strip():
+        return names[1:]
+    return names
 
 def rpaths(path):
     out = run("otool", "-l", path).splitlines()
@@ -121,13 +126,22 @@ else:
 while queue:
     cur = queue.pop()
     for dep in deps(cur):
-        if is_system(dep) or os.path.basename(dep) == os.path.basename(cur): continue
+        if is_system(dep): continue
         real = resolve(dep, cur)
         name = os.path.basename(real)
         if real not in done:
-            done[real] = name
             dst = os.path.join(fw, name)
-            if os.path.abspath(real) != os.path.abspath(dst): shutil.copy2(real, dst)   # a library found in the app itself is already in place
+            # Dependencies from different prefixes can share a filename and still
+            # export different symbols. Keep each consumer linked to its own copy.
+            stem, ext = os.path.splitext(name)
+            suffix = 2
+            while os.path.lexists(dst) and os.path.realpath(real) != os.path.realpath(dst):
+                name = f"{stem}-{suffix}{ext}"
+                dst = os.path.join(fw, name)
+                suffix += 1
+            done[real] = name
+            if os.path.realpath(real) != os.path.realpath(dst): shutil.copy2(real, dst)   # a library found in the app itself is already in place
+            done[os.path.realpath(dst)] = name
             os.chmod(dst, 0o755)
             bundled.append(dst)
             queue.append(dst)
