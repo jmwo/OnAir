@@ -42,6 +42,7 @@
     $("settingsbtn").hidden = !S.perms.owner;
     $("recbtn").hidden = !S.perms.owner;
     $("recCard").hidden = !S.perms.owner;
+    $("operatorBands").hidden = !S.perms.owner;
     const ro = !S.perms.control;
     for (const id of ["modebtn", "startbtn", "gain", "autogain", "demod", "rate", "bw", "dev", "autostart"]) $(id).disabled = ro;
     if (s.role === "none") showLogin(s.needs);
@@ -246,19 +247,26 @@
 
   // ---- tuning
   async function tune(hz, live) {
-    if (!S.perms.control || !isFinite(hz)) return;
+    if (!S.perms.owner || !Number.isFinite(hz) || hz <= 0 || S.retuning) return;
     hz = Math.round(hz);
-    S.tuneHz = hz; $("freq").textContent = L.formatMhz(hz); S.spec.setTune(hz);
     if (live) { send({ type: "tune", hz }); return; }
-    try { await api("frequency", { hz }); } catch (e) { toast(e.message, true); }
+    S.retuning = true;
+    try {
+      await api("frequency", { hz });
+      S.tuneHz = hz; $("freq").textContent = L.formatMhz(hz); S.spec.setTune(hz);
+    } catch (e) { toast(e.message, true); }
+    finally { S.retuning = false; }
+  }
+  for (const button of $("operatorBands").querySelectorAll("[data-centre-hz]")) {
+    button.addEventListener("click", () => tune(Number(button.dataset.centreHz), false));
   }
   $("freqbox").onclick = () => {
-    if (!S.perms.control) return;
+    if (!S.perms.owner || S.editingFreq) return;
     const inp = el("input"); inp.value = L.formatMhz(S.tuneHz); inp.style.width = "160px"; inp.inputMode = "decimal";
     const box = $("freqbox"); const old = $("freq");
     S.editingFreq = true;
     box.replaceChild(inp, old); inp.focus(); inp.select();
-    const done = (ok) => { S.editingFreq = false; box.replaceChild(old, inp); if (ok) { const hz = L.parseFreq(inp.value); if (isFinite(hz)) tune(hz, false); else toast("Type a frequency like 100.5, 145800k or 7074000", true); } };
+    const done = (ok) => { if (!S.editingFreq) return; S.editingFreq = false; box.replaceChild(old, inp); if (ok) { const hz = L.parseFreq(inp.value); if (isFinite(hz)) tune(hz, false); else toast("Type a frequency like 100.5, 145800k or 7074000", true); } };
     inp.onkeydown = (ev) => { if (ev.key === "Enter") done(true); else if (ev.key === "Escape") done(false); };
     inp.onblur = () => done(false);
   };

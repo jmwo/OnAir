@@ -119,6 +119,7 @@ private:
     double fc_ = 0, ncoPh_ = 0, ncoStep_ = 0;
     double bfoPh_ = 0, bfoStep_ = 0;
     cf32 prev_{1, 0};
+    float fmDc_ = 0, fmDcAlpha_ = 0;
     float dcAcc_ = 0, deState_ = 0, deA_ = 0, agcEnv_ = 1e-3f;
     float levelDb_ = -200;
     bool sqClosed_ = false;

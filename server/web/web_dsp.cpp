@@ -203,6 +203,9 @@ bool VirtualRx::configure(const SharedFft& f, const RxSettings& sIn, std::string
         if (!audioRs_.configure(48000, s.audioRate, 8)) { err = "audio resampler"; return false; }
     }
     prev_ = cf32(1, 0);
+    fmDc_ = 0;
+    const double fmAudioRate = s.demod == Demod::Wfm ? 48000.0 : chRate_;
+    fmDcAlpha_ = (float)(1.0 - std::exp(-2.0 * M_PI * 5.0 / fmAudioRate));
     dcAcc_ = 0; deState_ = 0; agcEnv_ = 1e-3f; levelDb_ = -200; sqAbove_ = 0; sqClosed_ = s.squelchDb > -150;   // a set squelch starts closed
     return true;
 }
@@ -214,7 +217,22 @@ void VirtualRx::process(const float* re, const float* im, uint64_t blockNo, std:
     demod_.clear();
     double pw = 0;
     const Demod d = s_.demod;
-    const float fixedGain = (float)std::pow(10.0, s_.gainDb / 20.0);
+    const float fixedGain = s_.agc == AgcMode::Off ? (float)std::pow(10.0, s_.gainDb / 20.0) : 1.f;
+    // FM discriminator output already has a nominal scale. Limit hot audio
+    // without boosting weak signals or changing the receiver's IQ levels.
+    const double fmAudioRate = d == Demod::Wfm ? 48000.0 : chRate_;
+    const double fmReleaseSeconds = s_.agc == AgcMode::Fast ? 0.1 : 0.5;
+    const float fmDecay = (float)std::exp(-1.0 / (fmAudioRate * fmReleaseSeconds));
+    const auto fmAudio = [&](float sample) {
+        // A small carrier offset becomes a DC term after FM discrimination.
+        // Remove it ahead of gain and limiting to preserve audio headroom.
+        fmDc_ += fmDcAlpha_ * (sample - fmDc_);
+        sample -= fmDc_;
+        if (s_.agc == AgcMode::Off) return sample * fixedGain;
+        constexpr float ceiling = 0.8f;
+        agcEnv_ = std::max(std::fabs(sample), agcEnv_ * fmDecay);
+        return sample * (ceiling / std::max(ceiling, agcEnv_));
+    };
     if (d == Demod::Wfm) {
         const float k = (float)(chRate_ / (2 * M_PI * 75000.0));
         const size_t T = wfmTaps_.size();
@@ -231,7 +249,7 @@ void VirtualRx::process(const float* re, const float* im, uint64_t blockNo, std:
                 const float* hp = wfmHist_.data() + histPos_;
                 for (size_t t = 0; t < T; t++) acc += wfmTaps_[t] * hp[t];
                 deState_ += deA_ * (acc - deState_);
-                demod_.push_back(cf32(deState_ * fixedGain, 0));
+                demod_.push_back(cf32(fmAudio(deState_), 0));
             }
         }
     } else {
@@ -255,7 +273,7 @@ void VirtualRx::process(const float* re, const float* im, uint64_t blockNo, std:
             if (d == Demod::Nfm) {
                 const cf32 p = y * std::conj(prev_);
                 prev_ = y;
-                v = std::atan2(p.imag(), p.real()) * (float)(chRate_ / (2 * M_PI * 5000.0)) * 0.5f * fixedGain;
+                v = fmAudio(std::atan2(p.imag(), p.real()) * (float)(chRate_ / (2 * M_PI * 5000.0)) * 0.5f);
             } else {
                 if (d == Demod::Am) v = std::abs(y);
                 else if (d == Demod::Cw) {

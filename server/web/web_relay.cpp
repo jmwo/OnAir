@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -211,8 +212,38 @@ struct Io {
 
 struct Link {
     Io io;
-    std::mutex sendMu;
-    std::atomic<bool> dead{false};
+    bool dead = false;   // only the relay thread reads or writes the transport
+    bool receivedFrame = false;
+    std::mutex pendingMu;
+    std::deque<std::string> pending;
+    size_t pendingBytes = 0;
+    static constexpr size_t kPendingLimit = 1u << 20;
+
+    // Local reader threads enqueue complete frames. Only the relay thread
+    // touches the socket and its TLS state. Close frames carry no payload.
+    bool enqueue(uint8_t type, uint32_t id, const void* data, size_t size) {
+        std::string frame = relayFrame(type, id, data, size);
+        std::lock_guard<std::mutex> lk(pendingMu);
+        if (type == kRelayData && pendingBytes + frame.size() > kPendingLimit) return false;
+        pendingBytes += frame.size();
+        pending.push_back(std::move(frame));
+        return true;
+    }
+
+    bool sendPending() {
+        for (int i = 0; i < 64; ++i) {
+            std::string frame;
+            {
+                std::lock_guard<std::mutex> lk(pendingMu);
+                if (pending.empty()) break;
+                frame = std::move(pending.front());
+                pending.pop_front();
+                pendingBytes -= frame.size();
+            }
+            if (!sendBin(frame)) return false;
+        }
+        return true;
+    }
 
     bool sendFrame(int op, const void* d, size_t n) {
         std::string f;
@@ -227,7 +258,6 @@ struct Link {
         const size_t at = f.size();
         f.resize(at + n);
         for (size_t i = 0; i < n; i++) f[at + i] = (char)(p[i] ^ m[i & 3]);
-        std::lock_guard<std::mutex> lk(sendMu);
         if (dead) return false;
         if (!io.wr(f.data(), f.size())) { dead = true; return false; }
         return true;
@@ -255,6 +285,7 @@ struct Link {
     // One message. Idle: nothing started within idleMs. Pings are answered, pongs dropped.
     Got readMsg(std::vector<unsigned char>& out, int idleMs, const std::atomic<bool>& stop, size_t maxMsg = 1u << 20) {
         out.clear();
+        receivedFrame = false;
         int kind = -1;
         for (;;) {
             unsigned char h[2];
@@ -262,8 +293,9 @@ struct Link {
                 int waited = 0;
                 for (;;) {
                     if (stop) return Got::Closed;
-                    if (io.readable(250)) break;
-                    waited += 250;
+                    const int step = std::min(250, idleMs - waited);
+                    if (io.readable(step)) break;
+                    waited += step;
                     if (waited >= idleMs) return Got::Idle;
                 }
             }
@@ -278,6 +310,7 @@ struct Link {
                 if (len > 125 || !fin) return Got::Closed;
                 std::vector<unsigned char> p((size_t)len);
                 if (len && !readExact(p.data(), p.size(), 15000, stop)) return Got::Closed;
+                receivedFrame = true;
                 if (op == 8) { sendFrame(8, p.data(), p.size() >= 2 ? 2 : 0); return Got::Closed; }
                 if (op == 9) sendFrame(10, p.data(), p.size());
                 continue;
@@ -288,6 +321,7 @@ struct Link {
             const size_t at = out.size();
             out.resize(at + (size_t)len);
             if (len && !readExact(out.data() + at, (size_t)len, 15000, stop)) return Got::Closed;
+            receivedFrame = true;
             if (fin) return kind == 1 ? Got::Text : Got::Binary;
         }
     }
@@ -412,6 +446,7 @@ private:
             if (up > 30) back = 2;
             const bool slow = fatal;
             int wait = slow ? 300 : back;
+            fprintf(stderr, "onair-server: relay connection ended (%s): %s\n", code.c_str(), msg.c_str());
             problem(code.empty() ? "unreachable" : code, msg.empty() ? "the link to the relay ended" : msg, slow ? "failed" : "retrying");
             wait = std::max(1, wait + (int)(rng() % (unsigned)std::max(1, wait / 4 + 1)));
             for (int i = wait; i > 0 && !stop_; i--) {
@@ -434,6 +469,13 @@ private:
             return;
         }
         dect2::sockRecvTimeout(link.io.s, 15000);
+#ifdef _WIN32
+        const DWORD sendTimeout = 5000;
+        setsockopt(link.io.s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sendTimeout, sizeof sendTimeout);
+#else
+        const timeval sendTimeout{5, 0};
+        setsockopt(link.io.s, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof sendTimeout);
+#endif
         if (url_.tls) {
             link.io.ctx = dect2::tls::makeClientCtx(err);
             if (!link.io.ctx) { code = "tls"; msg = err; return; }
@@ -539,11 +581,15 @@ private:
             const long long k = dect2::sockRecv(v->local, buf.data(), buf.size());
             if (k <= 0) break;
             bOut_ += k;
-            const std::string f = relayFrame(kRelayData, v->id, buf.data(), (size_t)k);
-            if (!link->sendBin(f)) break;
+            if (!link->enqueue(kRelayData, v->id, buf.data(), (size_t)k)) {
+                fprintf(stderr, "onair-server: relay output queue full, closing connection %u\n", v->id);
+                break;
+            }
         }
-        if (!v->closing) closeConn(v, link, true);
-        else if (link && !link->dead) { /* the relay closed it: nothing to tell */ }
+        if (!v->closing.exchange(true)) {
+            dect2::sockShutdown(v->local);
+            link->enqueue(kRelayClose, v->id, nullptr, 0);
+        }
     }
 
     void openConn(Link& link, uint32_t id, const std::string& ip) {
@@ -600,10 +646,11 @@ private:
         std::vector<unsigned char> m;
         long long lastPing = wall(), lastRx = wall(), lastSt = 0;
         while (!stop_) {
-            const Link::Got g = link.readMsg(m, 1000, stop_, 1u << 20);
+            if (!link.sendPending()) { code = "unreachable"; msg = "could not send data to the relay"; break; }
+            const Link::Got g = link.readMsg(m, 10, stop_, 1u << 20);
             const long long t = wall();
             if (g == Link::Got::Closed || link.dead) { code = "unreachable"; msg = "the relay closed the link"; if (stop_) code.clear(); break; }
-            if (g != Link::Got::Idle) lastRx = t;
+            if (link.receivedFrame) lastRx = t;   // WebSocket pongs also confirm that the link is alive
             if (g == Link::Got::Binary) {
                 uint8_t type; uint32_t id; const unsigned char* pl; size_t pn;
                 if (!relayParseFrame(m.data(), m.size(), type, id, pl, pn)) continue;

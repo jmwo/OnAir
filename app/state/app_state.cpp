@@ -302,15 +302,11 @@ static std::string radioUnescape(const std::string& s) {
     }
     return r;
 }
-void syncRadioSettings(App& a) {
-    const bool have = a.devIdx >= 0 && a.devIdx < (int)a.devices.size();
-    const std::string key = have ? radioKeyOf(a.devices[a.devIdx]) : std::string();
-    // the rate limits as the settings make them (an rtl_tcp server set to another radio than an RTL-SDR): after a rescan and a change too
-    struct Caps { App& a; bool have; ~Caps() { if (have) applyRadioOptionCaps(a.devices[a.devIdx], a.tune); } } caps{a, have};
-    if (key == a.radioKey) return;
-    a.radioKey = key;
-    a.tune.radio.clear();   // another radio never inherits these (a correction, a notch filter, a gain mode of the one before)
-    if (key.empty()) return;
+std::map<std::string, std::string> radioSettingsFor(const App& a, const DeviceInfo& device) {
+    const std::string key = radioKeyOf(device);
+    if (key.empty()) return {};
+    if (key == a.radioKey) return a.tune.radio;
+    std::map<std::string, std::string> settings;
     const std::string v = plat::prefs().getS(key.c_str(), "");
     size_t pos = 0;
     while (pos < v.size()) {
@@ -319,8 +315,19 @@ void syncRadioSettings(App& a) {
         const std::string item = v.substr(pos, e - pos);
         pos = e + 1;
         const size_t eq = item.find('=');
-        if (eq != std::string::npos && eq > 0) a.tune.radio[radioUnescape(item.substr(0, eq))] = radioUnescape(item.substr(eq + 1));
+        if (eq != std::string::npos && eq > 0) settings[radioUnescape(item.substr(0, eq))] = radioUnescape(item.substr(eq + 1));
     }
+    return settings;
+}
+void syncRadioSettings(App& a) {
+    const bool have = a.devIdx >= 0 && a.devIdx < (int)a.devices.size();
+    const std::string key = have ? radioKeyOf(a.devices[a.devIdx]) : std::string();
+    // Update rate limits after a rescan or a change to the radio's settings.
+    if (key != a.radioKey) {
+        a.tune.radio = have ? radioSettingsFor(a, a.devices[a.devIdx]) : decltype(a.tune.radio){};
+        a.radioKey = key;
+    }
+    if (have) applyRadioOptionCaps(a.devices[a.devIdx], a.tune);
 }
 void saveRadioSettings(const App& a) {
     if (a.radioKey.empty()) return;

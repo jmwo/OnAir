@@ -12,6 +12,8 @@
   "use strict";
   const CAT = {
     en: {
+      "spectrum.pan": "Spectrum position", "set.snapFm": "Snap to a nearby FM station when clicking the spectrum",
+      "meter.signal": "Channel level", "meter.spectrum": "Spectrum peak", "bands.outside": "Outside the shared capture or allowed frequencies",
       "menu.view": "View", "menu.help": "Help", "menu.settings": "Settings...", "menu.theme": "Theme: {v}", "menu.wholeSpan": "Whole span", "menu.shortcuts": "Keyboard shortcuts", "menu.github": "OnAir SDR on GitHub",
       "theme.dark": "Dark", "theme.light": "Light", "theme.auto": "Automatic",
       "conn.offline": "offline", "conn.connecting": "connecting", "conn.busy": "busy", "conn.error": "error", "conn.signin": "sign in", "conn.noreceiver": "no receiver",
@@ -24,7 +26,7 @@
       "audio.listen": "Listen", "audio.stop": "Stop", "audio.mute": "Mute", "audio.unmute": "Unmute", "audio.volume": "Volume", "audio.level": "Signal level",
       "sec.receiver": "Receiver", "sec.listen": "Listen", "sec.display": "Display",
       "mode": "Mode", "tuning": "Tuning", "step": "Step", "enterFreq": "Enter frequency...",
-      "bandwidth": "Bandwidth", "squelch": "Squelch", "open": "open", "agc": "AGC", "agc.off": "Off", "agc.slow": "Slow", "agc.fast": "Fast", "gain": "Gain", "deemph": "De-emphasis", "deemph.off": "Off",
+      "bandwidth": "Bandwidth", "squelch": "Squelch", "open": "open", "agc": "Audio AGC", "agc.off": "Off", "agc.slow": "Slow", "agc.fast": "Fast", "gain": "Audio gain", "deemph": "De-emphasis", "deemph.off": "Off",
       "filter.narrow": "Narrow", "filter.normal": "Normal", "filter.wide": "Wide", "filter": "Filter",
       "muteAudio": "Mute audio", "record": "Record audio", "rec": "Rec", "buffer": "Audio buffer",
       "colours": "Colours", "range": "Range", "floor": "Floor", "autoRange": "Auto-range", "zoomOut": "Zoom out", "zoomIn": "Zoom in", "wholeSpan": "Whole span", "around": "Around",
@@ -40,7 +42,7 @@
       "help.title": "Keyboard shortcuts", "help.close": "Close",
       "set.title": "Settings", "set.reset": "Reset to defaults", "set.export": "Export settings", "set.import": "Import settings", "set.close": "Close", "set.saved": "Settings are kept in this browser only.", "set.imported": "Settings imported.", "set.badfile": "That file is not an OnAir Web settings export.",
       "set.tab.receiver": "Receiver", "set.tab.display": "Display", "set.tab.layout": "Layout and look",
-      "set.agc": "AGC (automatic gain)", "set.gainDb": "Gain when AGC is off, dB", "set.deemphUs": "FM de-emphasis (wide FM)", "set.audioCodec": "Audio codec", "set.audioRate": "Audio sample rate", "set.step": "Tuning step", "set.autoMode": "Bands and memories also set the mode",
+      "set.agc": "Audio AGC", "set.gainDb": "Audio gain when AGC is off, dB", "set.deemphUs": "FM de-emphasis (wide FM)", "set.audioCodec": "Audio codec", "set.audioRate": "Audio sample rate", "set.step": "Tuning step", "set.autoMode": "Bands and memories also set the mode",
       "set.audioRate.0": "Automatic", "set.rangeMode": "Level range", "set.rangeMode.server": "Follow the noise floor", "set.rangeMode.adaptive": "Auto-range (adapts to the signals)", "set.rangeMode.manual": "Manual (minimum and maximum)",
       "set.palette": "Waterfall colours", "set.range": "Range, dB", "set.floorAdj": "Floor offset, dB", "set.minDb": "Minimum level, dBFS", "set.maxDb": "Maximum level, dBFS", "set.wfFps": "Waterfall speed, rows a second", "set.fftBins": "FFT size (bins)", "set.fftBins.0": "Fit the screen",
       "set.smooth": "Trace smoothing, %", "set.peakHold": "Hold peaks", "set.showBands": "Show the band plan", "set.showMarks": "Show memories on the spectrum", "set.showGrid": "Show grid lines",
@@ -81,6 +83,8 @@
       "set.theme": "Tema", "set.lang": "Kalba", "set.lang.auto": "Automatinė (naršyklės)", "set.layout": "Išdėstymas", "set.scale": "Teksto dydis, %", "set.keys": "Klaviatūros nuorodos įjungtos", "set.palette": "Krioklio spalvos", "set.step": "Derinimo žingsnis",
     },
     de: {
+      "spectrum.pan": "Position des Spektrums", "set.snapFm": "Beim Klick im Spektrum zum nahen UKW-Sender springen",
+      "meter.signal": "Kanalpegel", "meter.spectrum": "Spektrumspitze", "bands.outside": "Außerhalb des geteilten oder freigegebenen Frequenzausschnitts",
       "menu.view": "Ansicht", "menu.help": "Hilfe", "menu.settings": "Einstellungen...", "menu.theme": "Design: {v}", "menu.wholeSpan": "Ganzer Bereich", "menu.shortcuts": "Tastenkürzel",
       "theme.dark": "Dunkel", "theme.light": "Hell", "theme.auto": "Automatisch",
       "conn.offline": "offline", "conn.connecting": "verbinde", "conn.busy": "belegt", "conn.error": "Fehler", "conn.signin": "anmelden", "conn.noreceiver": "kein Empfänger",
@@ -92,7 +96,7 @@
       "audio.listen": "Hören", "audio.stop": "Stopp", "audio.mute": "Stumm", "audio.unmute": "Ton an", "audio.volume": "Lautstärke", "audio.level": "Signalpegel",
       "sec.receiver": "Empfänger", "sec.listen": "Hören", "sec.display": "Anzeige",
       "mode": "Modus", "tuning": "Abstimmung", "step": "Schritt", "enterFreq": "Frequenz eingeben...",
-      "bandwidth": "Bandbreite", "squelch": "Rauschsperre", "open": "offen", "agc": "AGC", "gain": "Verstärkung", "deemph": "De-Emphase",
+      "bandwidth": "Bandbreite", "squelch": "Rauschsperre", "open": "offen", "agc": "Audio-AGC", "gain": "Audioverstärkung", "deemph": "De-Emphase",
       "filter.narrow": "Schmal", "filter.normal": "Normal", "filter.wide": "Breit", "filter": "Filter",
       "muteAudio": "Ton stumm", "record": "Audio aufnehmen", "rec": "Aufn.", "buffer": "Audiopuffer",
       "colours": "Farben", "range": "Bereich", "floor": "Boden", "autoRange": "Auto-Pegel", "wholeSpan": "Ganzer Bereich", "around": "Umgebung",

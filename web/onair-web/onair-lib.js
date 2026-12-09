@@ -214,6 +214,31 @@
     return e - s >= 1000 ? normView({ start: s, stop: e }, b) : null;
   }
 
+  // One-shot broadcast FM tuning. Compare the average power around nearby
+  // 100 kHz channel centres with the local noise floor. Never track while listening.
+  function snapBroadcastFm(row, hz, canTune) {
+    if (!row || hz < 87500000 || hz > 108000000) return hz;
+    const binHz = (row.stopHz - row.startHz) / row.bins;
+    if (!(binHz > 0 && binHz <= 25000 && row.levels.length === row.bins)) return hz;
+    const average = (lo, hi) => {
+      const first = Math.max(0, Math.ceil((lo - row.startHz) / binHz - 0.5));
+      const end = Math.min(row.bins, Math.ceil((hi - row.startHz) / binHz - 0.5));
+      if (end <= first) return 0;
+      let power = 0;
+      for (let i = first; i < end; i++) power += 10 ** (levelToDb(row, row.levels[i]) / 10);
+      return power / (end - first);
+    };
+    const nearby = [];
+    for (let f = Math.ceil((hz - 100000) / 100000) * 100000; f <= hz + 100000; f += 100000) {
+      if (f < 87500000 || f > 108000000 || !canTune(f) || f - 180000 < row.startHz || f + 180000 > row.stopHz) continue;
+      const signal = average(f - 60000, f + 60000);
+      const noise = Math.max(average(f - 180000, f - 110000), average(f + 110000, f + 180000));
+      if (noise > 0 && signal >= 4 * noise) nearby.push({ f, signal });
+    }
+    nearby.sort((a, b) => b.signal - a.signal || Math.abs(a.f - hz) - Math.abs(b.f - hz));
+    return nearby.length ? nearby[0].f : hz;
+  }
+
   /** Bin index of a frequency in a spectrum row (-1 outside). */
   function freqToBin(row, hz) {
     if (hz < row.startHz || hz >= row.stopHz) return -1;
@@ -266,15 +291,9 @@
     return out;
   }
 
-  // ---- S-meter: relative to full scale, not calibrated. S0 = -120 dBFS, 6 dB per S unit, S9 = -66, then +10 dB steps ----
-  function sMeter(levelDb) {
-    if (!isFinite(levelDb)) return { s: 0, over: 0, text: "S0", frac: 0 };
-    const s9 = -66;
-    let s, over = 0;
-    if (levelDb <= s9) s = clamp(Math.round(9 + (levelDb - s9) / 6), 0, 9);
-    else { s = 9; over = Math.round((levelDb - s9) / 10) * 10; }
-    const frac = clamp((levelDb + 120) / 90, 0, 1);
-    return { s, over, text: over ? "S9+" + over : "S" + s, frac };
+  // Relative to the receiver's digital full scale. No per-radio RF calibration.
+  function signalLevelFraction(dbfs) {
+    return Number.isFinite(dbfs) ? clamp((dbfs + 120) / 120, 0, 1) : 0;
   }
 
   // ---- decoder results: turn any JSON value into rows for a table ----
@@ -347,6 +366,18 @@
       consider(fmin); consider(fmax);
     }
     return best;
+  }
+  // Prefer broadcast FM at a UKW capture centre if the host offers and permits it.
+  function initialMode(demods, ranges, cap) {
+    const hz = cap.centre_hz;
+    const preferred = hz >= 87500000 && hz <= 108000000 ? "wfm" :
+      hz >= 118000000 && hz < 137000000 ? "am" : null;
+    if (preferred && demods.includes(preferred) &&
+        rangeCheck(ranges, preferred, hz, ...MODE_DEFAULT[preferred], cap) === "ok") return preferred;
+    const fallback = demods.includes("nfm") ? "nfm" : demods[0];
+    if (!rangeActive(ranges) || !fallback) return fallback;
+    return [fallback, ...demods.filter((mode) => mode !== fallback)]
+      .find((mode) => rangeSnap(ranges, mode, hz, ...MODE_DEFAULT[mode], cap) !== null) || fallback;
   }
   /** The modes that are allowed somewhere (null: all of them). */
   function rangeModes(r) {
@@ -425,8 +456,8 @@
     PROTO, SUBPROTOCOL, MODES, STEPS, STEP_TABLE, MODE_LIMITS, MODE_DEFAULT, MODE_BW_RANGE, PALETTE_NAMES, PALETTE_LABELS, MIN_SPAN,
     adpcmDecode, parseSpectrum, parseAudio, levelToDb, msg, parseServerText, closeAdvice, sanitizeText,
     formatFreq, parseFreq, stepLabel, snap, passband, bandwidthOf, captureBounds, fullBounds,
-    hzToX, xToHz, normView, zoomView, panView, viewIsFull, bandSlice, freqToBin, binToFreq, rowToPixels,
-    makePalette, sMeter, toTable, findTables, clamp,
-    guardMargin, rangeActive, mergeRanges, rangeCheck, rangeSnap, rangeModes, visibleRanges, hiddenRanges, rangeOverlaps, describeRanges, readRanges,
+    hzToX, xToHz, normView, zoomView, panView, viewIsFull, bandSlice, snapBroadcastFm, freqToBin, binToFreq, rowToPixels,
+    makePalette, signalLevelFraction, toTable, findTables, clamp,
+    guardMargin, rangeActive, mergeRanges, rangeCheck, rangeSnap, initialMode, rangeModes, visibleRanges, hiddenRanges, rangeOverlaps, describeRanges, readRanges,
   };
 });

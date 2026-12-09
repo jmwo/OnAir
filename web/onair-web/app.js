@@ -35,8 +35,8 @@
   // ---------- state ----------
   const S = {
     ws: null, info: null, welcome: null, ranges: null, cap: null, bounds: null, view: null, full: null,
-    freq: 0, mode: "nfm", low: -6250, high: 6250, sq: -150, agc: ST.agc,
-    audioOn: false, muted: false, volume: store.get("vol", 70), level: -150, peak: -150, peakAt: 0,
+    freq: 0, dragFreq: null, mode: "nfm", low: -6250, high: 6250, sq: -150, agc: ST.agc,
+    audioOn: false, tunedCapture: false, muted: false, volume: store.get("vol", 70), level: -150, peak: -150, peakAt: 0,
     spectrumOn: false, subs: [], step: ST.step, palette: ST.palette,
     range: ST.range, floorAdj: ST.floorAdj, adapt: null, trace: null, peakDb: null, mapMarks: [], mapSel: "",
     attempt: 0, retryTimer: 0, retryAt: 0, stopRetry: false, pendingTune: 0, lastTuneSent: 0, tuneTimer: 0,
@@ -143,14 +143,15 @@
     const s = L.rangeSnap(S.ranges, S.mode, f, S.low, S.high, S.cap);
     return s === null ? S.freq : s;
   }
-  function setFreq(hz, followView) {
+  function setFreq(hz, followView, tuneFields) {
     const want = Math.round(L.clamp(hz, S.bounds ? S.bounds.start : 0, S.bounds ? S.bounds.stop : 1e12));
+    const prev = S.freq;
     S.freq = Math.round(clampFreq(hz));
     if (L.rangeActive(S.ranges) && S.freq !== want) banner("The host only allows listening in certain ranges: moved to the nearest allowed frequency.");
     if (followView && S.view && (S.freq < S.view.start || S.freq > S.view.stop)) {
       const sp = S.view.stop - S.view.start; setView({ start: S.freq - sp / 2, stop: S.freq + sp / 2 });
     }
-    renderFreq(); drawSpectrum(); persist(); sendTune(); markBands();
+    renderFreq(); drawSpectrum(); if (S.freq !== prev || tuneFields) sendTune(tuneFields); markBands();
   }
   function changeFreq(d) { setFreq(S.freq + d, true); }
   function sendTune(extra) {
@@ -170,7 +171,6 @@
     renderMode(); renderFreq(); drawSpectrum(); sendTune({ mode });
     if (mode === "wfm") send(L.msg.rx({ deemph_us: ST.deemphUs }));
     if (S.audioOn) sendAudio();
-    persist();
   }
   function setBandwidth(bw) {
     const pb = L.passband(S.mode, bw); S.low = pb.low_hz; S.high = pb.high_hz;
@@ -192,11 +192,8 @@
     s.min = r[0]; s.max = r[1]; s.step = r[1] > 30000 ? 1000 : 50; s.value = bw;
     $("bwOut").textContent = bw >= 1000 ? (bw / 1000).toFixed(bw % 1000 ? 2 : 0) + " kHz" : bw + " Hz";
     S.bw = bw; $("freq").setAttribute("data-mode", S.mode);
-    { const dr = $("deRow"); if (dr) dr.hidden = S.mode !== "wfm"; const gr = $("gainRow"); if (gr) gr.classList.toggle("off", ST.agc !== "off" && S.mode !== "nfm" && S.mode !== "wfm"); }
+    const dr = $("deRow"); if (dr) dr.hidden = S.mode !== "wfm";
   }
-
-  // ---------- persistence of the last tuning ----------
-  const persist = schedule(() => store.set("last", { f: S.freq, m: S.mode, lo: S.low, hi: S.high, sq: S.sq }), 400);
 
   // ---------- view (zoom / pan) and the spectrum request ----------
   const requestSpan = schedule(() => {
@@ -206,9 +203,10 @@
     send(L.msg.spectrum(true, want, Cfg.fpsFor(ST, S.welcome.limits.max_fps), full ? null : S.view.start, full ? null : S.view.stop));
     S.spectrumOn = true;
   }, 120);
-  function setView(v) {
+  function setView(v, preview = false) {
     if (!S.bounds) return;
-    S.view = L.normView(v, S.full); S.peakDb = null; S.trace = null; renderFreq(); drawSpectrum(); redrawWaterfall(); requestSpan();
+    S.view = L.normView(v, S.full); S.peakDb = null; S.trace = null; renderFreq(); drawSpectrum();
+    if (!preview) { redrawWaterfall(); requestSpan(); }
   }
   function zoom(f, anchor) { setView(L.zoomView(S.view, S.full, f, anchor == null ? S.freq : anchor)); }
 
@@ -292,7 +290,8 @@
       for (const b of S.ranges.block) { if (b.hi < v.start || b.lo > v.stop) continue; const x = L.hzToX(v, Math.max(b.lo, v.start), W), y = L.hzToX(v, Math.min(b.hi, v.stop), W); sctx.fillRect(x, G.top, Math.max(2, y - x), ph); }
     }
     // passband: a translucent red-brown column with a blue tag above it, as in the app
-    const x0 = L.hzToX(v, S.freq + S.low, W), x1 = L.hzToX(v, S.freq + S.high, W), xc = L.hzToX(v, S.freq, W);
+    const filterHz = S.dragFreq ?? S.freq;
+    const x0 = L.hzToX(v, filterHz + S.low, W), x1 = L.hzToX(v, filterHz + S.high, W), xc = L.hzToX(v, filterHz, W);
     sctx.fillStyle = "rgba(205,95,65,0.34)"; sctx.fillRect(x0, G.top, Math.max(2, x1 - x0), ph);
     // trace: soft white, 1.2 px, filled faintly underneath
     if (row) {
@@ -367,7 +366,7 @@
     if (!S.audioOn && S.view) {   // no audio frames yet: estimate the level in the passband from the spectrum
       const sp = row.stopHz - row.startHz, b0 = Math.max(0, Math.floor((S.freq + S.low - row.startHz) / sp * row.bins)), b1 = Math.min(row.bins - 1, Math.ceil((S.freq + S.high - row.startHz) / sp * row.bins));
       let m = -1; for (let b = b0; b <= b1; b++) if (row.levels[b] > m) m = row.levels[b];
-      if (m >= 0) S.level = L.levelToDb(row, m);
+      if (m >= 0) updateSignalLevel(L.levelToDb(row, m));
     }
     if (ST.rangeMode === "adaptive") { const e = Cfg.autoRange(row); if (e) S.adapt = Cfg.followRange(S.adapt, e, 0.04); }
     S.rows.push(row); if (S.rows.length > 1200) S.rows.splice(0, S.rows.length - 1000);
@@ -380,16 +379,27 @@
     drawSpectrum();
   }
 
+  function tuneFromSpectrum(hz) {
+    const row = S.rows[S.rows.length - 1];
+    if (ST.snapFm && S.mode === "wfm" && S.bounds) {
+      const station = L.snapBroadcastFm(row, hz, (f) => f + S.low >= S.bounds.start && f + S.high <= S.bounds.stop &&
+        L.rangeCheck(S.ranges, S.mode, f, S.low, S.high, S.cap) === "ok");
+      if (station !== hz) { setFreq(station, true); return; }
+    }
+    setFreq(L.snap(hz, S.step), true);
+  }
+
   // ---------- pointer interaction on the scope (tap = tune, drag = pan, drag a passband edge = bandwidth, wheel / pinch = zoom) ----------
   function attachScope(c, isSpec) {
-    const ptrs = new Map(); let startView = null, moved = false, startX = 0, pinch0 = 0, pinchView = null, edge = null;
+    const ptrs = new Map(); let startView = null, moved = false, startX = 0, pinch0 = 0, pinchView = null, edge = null, channel = false, channelHz = null;
     const wrap = c.parentNode, tip = $("tip");
     const wpos = (e) => { const r = c.getBoundingClientRect(); return (e.clientX - r.left) / r.width; };
     const hitEdge = (e) => {
       if (!isSpec || !S.view) return null;
       const r = c.getBoundingClientRect(), W = r.width, px = e.clientX - r.left;
       const a = L.hzToX(S.view, S.freq + S.low, W), b = L.hzToX(S.view, S.freq + S.high, W);
-      const near = (x) => Math.abs(px - x) <= (e.pointerType === "touch" ? 16 : 7);
+      const margin = Math.min((b - a) * 0.25, e.pointerType === "touch" ? 16 : 7);
+      const near = (x) => Math.abs(px - x) <= margin;
       const canLo = S.mode !== "usb", canHi = S.mode !== "lsb";   // USB / LSB keep their carrier-side edge fixed
       if (canHi && near(b)) return "hi"; if (canLo && near(a)) return "lo"; return null;
     };
@@ -412,8 +422,13 @@
     c.addEventListener("pointerleave", () => { S.hover = null; if (isSpec) { tip.hidden = true; drawSpectrum(); } $("cursor").textContent = ""; });
     c.addEventListener("pointerdown", (e) => {
       c.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, e);
-      if (ptrs.size === 1) { startView = S.view; moved = false; startX = e.clientX; edge = hitEdge(e); if (edge) moved = true; }
-      else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.abs(a.clientX - b.clientX) || 1; pinchView = S.view; moved = true; edge = null; }
+      if (ptrs.size === 1) {
+        startView = S.view; moved = false; startX = e.clientX; edge = hitEdge(e);
+        const hz = startView ? L.xToHz(startView, wpos(e), 1) : 0;
+        channel = isSpec && !edge && hz > S.freq + S.low && hz < S.freq + S.high;
+        channelHz = null;
+      }
+      else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.abs(a.clientX - b.clientX) || 1; pinchView = S.view; moved = true; edge = null; channel = false; channelHz = null; }
     });
     c.addEventListener("pointermove", (e) => {
       if (!ptrs.has(e.pointerId)) { if (e.pointerType !== "touch") hover(e); return; }
@@ -422,26 +437,36 @@
       if (ptrs.size === 2 && pinchView) {
         const [a, b] = [...ptrs.values()], d = Math.abs(a.clientX - b.clientX) || 1;
         const r = c.getBoundingClientRect(), mid = ((a.clientX + b.clientX) / 2 - r.left) / r.width;
-        setView(L.zoomView(pinchView, S.full, pinch0 / d, pinchView.start + mid * (pinchView.stop - pinchView.start)));
-      } else if (ptrs.size === 1 && edge) {
-        setEdge(e);
+        setView(L.zoomView(pinchView, S.full, pinch0 / d, pinchView.start + mid * (pinchView.stop - pinchView.start)), true);
       } else if (ptrs.size === 1 && startView) {
         if (!moved && Math.abs(e.clientX - startX) > 6) moved = true;
         if (moved) {
           const w = c.getBoundingClientRect().width, dHz = -((e.clientX - startX) / w) * (startView.stop - startView.start);
-          setView(L.panView(startView, S.full, dHz));
+          if (channel) {
+            channelHz = S.freq - dHz;
+            S.dragFreq = clampFreq(channelHz);
+            $("cursor").textContent = (S.dragFreq / 1e6).toFixed(4) + " MHz";
+            drawSpectrum();
+          } else if (!edge) setView(L.panView(startView, S.full, dHz), true);
         }
       }
     });
     const up = (e) => {
       if (!ptrs.has(e.pointerId)) return;
-      const wasMoved = moved; ptrs.delete(e.pointerId); edge = null;
+      const wasMoved = moved; ptrs.delete(e.pointerId);
+      S.dragFreq = null;
+      if (ptrs.size === 0 && wasMoved && S.view) {
+        if (e.type === "pointerup" && edge) setEdge(e);
+        else if (e.type === "pointerup" && channelHz !== null) tuneFromSpectrum(channelHz);
+        else { drawSpectrum(); redrawWaterfall(); requestSpan(); }
+      }
+      edge = null;
       if (ptrs.size === 0 && !wasMoved && S.view && e.type === "pointerup") {
         const fl = isSpec && S.flags && (e.clientY - c.getBoundingClientRect().top) < 40 ? S.flags.find((q) => Math.abs(q.x - (e.clientX - c.getBoundingClientRect().left)) <= (e.pointerType === "touch" ? 14 : 7)) : null;
-        if (fl) gotoMark(fl.m); else setFreq(L.snap(L.xToHz(S.view, wpos(e), 1), S.step));
+        if (fl) gotoMark(fl.m); else tuneFromSpectrum(L.xToHz(S.view, wpos(e), 1));
       }
       if (ptrs.size < 2) pinchView = null;
-      if (ptrs.size === 1) { const r = [...ptrs.values()][0]; startView = S.view; startX = r.clientX; moved = true; }
+      if (ptrs.size === 1) { const r = [...ptrs.values()][0]; startView = S.view; startX = r.clientX; moved = true; channel = false; channelHz = null; }
     };
     c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
     c.addEventListener("wheel", (e) => {
@@ -451,16 +476,29 @@
     }, { passive: false });
   }
 
-  // ---------- S-meter, output level, buffer ----------
+  // ---------- channel level, output level, buffer ----------
   let anBuf = null;
+  function resetSignalLevel() { S.level = -150; S.peak = -150; S.peakAt = 0; }
+  function updateSignalLevel(dbfs) {
+    if (!Number.isFinite(dbfs)) return;
+    S.level = dbfs;
+    if (dbfs > S.peak) { S.peak = dbfs; S.peakAt = performance.now(); }
+  }
   function drawMeter() {
     const now = performance.now();
     if (now - S.peakAt > 1200) S.peak = Math.max(S.level, S.peak - 0.6);
-    const m = L.sMeter(S.level), pk = L.sMeter(S.peak);
-    $("sfill").style.width = (m.frac * 100).toFixed(1) + "%"; $("speak").style.left = (pk.frac * 100).toFixed(1) + "%";
-    $("stext").textContent = m.text; $("sdb").textContent = isFinite(S.level) && S.level > -149 ? S.level.toFixed(0) + " dBFS" : "-- dBFS";
-    const sb = $("sbar"); sb.setAttribute("aria-valuenow", String(Math.round(m.frac * 100))); sb.setAttribute("aria-valuetext", m.text);
-    const sq = $("sqmark"); sq.hidden = S.sq <= -150; if (!sq.hidden) sq.style.left = (L.sMeter(S.sq).frac * 100).toFixed(1) + "%";
+    const level = L.signalLevelFraction(S.level), peak = L.signalLevelFraction(S.peak);
+    const text = isFinite(S.level) && S.level > -149 ? S.level.toFixed(0) + " dBFS" : "-- dBFS";
+    const label = t(S.audioOn ? "meter.signal" : "meter.spectrum");
+    $("sfill").style.width = (level * 100).toFixed(1) + "%"; $("speak").style.left = (peak * 100).toFixed(1) + "%";
+    $("signalLabel").textContent = label;
+    $("sdb").textContent = text;
+    const sb = $("sbar");
+    sb.setAttribute("aria-label", label);
+    sb.setAttribute("aria-valuenow", String(Math.round(level * 100)));
+    sb.setAttribute("aria-valuetext", text);
+    const sq = $("sqmark"); sq.hidden = !S.audioOn || S.sq <= -150;
+    if (!sq.hidden) sq.style.left = (L.signalLevelFraction(S.sq) * 100).toFixed(1) + "%";
     // output level from an analyser on the audio path
     let lv = 0;
     if (A.an && S.audioOn) {
@@ -561,7 +599,7 @@
       if (!(await ensureAudio())) return; S.audioOn = true; S.audioSeq = -1; sendAudio();
       if (!(S.cap && S.cap.rate_hz > 0)) send(L.msg.tune({ freq_hz: S.freq, mode: S.mode, low_hz: S.low, high_hz: S.high }));   // a stopped receiver: the server starts it or says why not (#496)
     }
-    renderAudio();
+    resetSignalLevel(); renderAudio();
   }
   function renderAudio() {
     const b = $("audioBtn"); b.setAttribute("aria-pressed", String(S.audioOn)); $("audioLbl").textContent = S.audioOn ? t("audio.stop") : t("audio.listen");
@@ -576,7 +614,7 @@
       else if (gap === 0 || gap >= 0x80000000) flushAudio();
     }
     S.audioSeq = f.seq;
-    S.level = f.squelched ? Math.min(f.levelDb, S.level) : f.levelDb; if (S.level > S.peak) { S.peak = S.level; S.peakAt = performance.now(); }
+    updateSignalLevel(f.levelDb);
     playFrame(f);
   }
 
@@ -648,7 +686,7 @@
     ws.onerror = () => { /* onclose follows */ };
   }
   function onClose(code) {
-    clearInterval(S.pinger); S.welcome = null; S.spectrumOn = false; flushAudio();
+    clearInterval(S.pinger); S.welcome = null; S.spectrumOn = false; flushAudio(); resetSignalLevel();
     const adv = L.closeAdvice(code, S.attempt);
     setConn(code === 4029 ? "busy" : "offline", code === 4029 ? "warn" : "bad");
     if (code === 4001) { S.password = ""; showLogin(true); $("app").hidden = true; $("empty").hidden = true; banner(adv.text); return; }
@@ -672,19 +710,49 @@
       case "state": return onState(m);
       case "ranges": S.ranges = L.readRanges(m.ranges); applyRanges(true); return;
       case "control": S.control = m; renderControl(); return;
-      case "capture": { const was = S.cap && S.cap.rate_hz > 0; S.cap = { centre_hz: m.centre_hz, rate_hz: m.rate_hz }; setCapture(); if (!was && m.rate_hz > 0) tuneAfterStart(); return; }
+      case "capture": {
+        const was = S.cap && S.cap.rate_hz > 0;
+        S.cap = { centre_hz: m.centre_hz, rate_hz: m.rate_hz };
+        const bounds = L.captureBounds(S.cap);
+        const outside = S.freq + S.low < bounds.start || S.freq + S.high > bounds.stop;
+        if (outside) {
+          S.view = null;
+          flushAudio();
+          resetSignalLevel();
+          S.audioSeq = -1;
+        }
+        setCapture();
+        if (m.rate_hz > 0 && (!was || outside)) tuneAfterStart();
+        return;
+      }
       case "event": return onEvent(m);
       case "error": if (m.code !== "busy") banner(m.message || m.code); return;
       case "kicked": S.stopRetry = !/^(server_busy)$/.test(m.reason); S.kickText = "Disconnected: " + String(m.reason).slice(0, 120); return;
       default: return;   // unknown server messages are ignored (protocol rule)
     }
   }
-  // the receiver was stopped when this page joined (its tune was answered with not_running, #496) and now delivers samples: tune in again
+  function tuneAtCaptureCentre() {
+    S.freq = Math.round(S.cap.centre_hz);
+    S.mode = L.initialMode(S.welcome.demods, S.ranges, S.cap);
+    [S.low, S.high] = L.MODE_DEFAULT[S.mode];
+    S.tunedCapture = S.cap.rate_hz > 0;
+  }
+  // The actual capture may arrive after welcome if the receiver was stopped.
   function tuneAfterStart() {
     banner("");
-    if (!S.bounds || S.freq < S.bounds.start || S.freq > S.bounds.stop) { S.freq = Math.round(S.cap.centre_hz); S.view = null; setCapture(); }
+    const oldMode = S.mode;
+    if (!S.tunedCapture || !S.bounds || S.freq + S.low < S.bounds.start || S.freq + S.high > S.bounds.stop) tuneAtCaptureCentre();
+    if (L.rangeActive(S.ranges)) {
+      const snapped = L.rangeSnap(S.ranges, S.mode, S.freq, S.low, S.high, S.cap);
+      if (snapped !== null) S.freq = Math.round(snapped);
+    }
+    renderMode();
     renderFreq();
-    if (!S.control || S.control.can_tune) { send(L.msg.tune({ freq_hz: S.freq, mode: S.mode, low_hz: S.low, high_hz: S.high })); send(L.msg.rx(Object.assign({ squelch_db: S.sq }, Cfg.rxFields(ST, S.mode)))); }
+    if (!S.control || S.control.can_tune) {
+      sendTune({ mode: S.mode, low_hz: S.low, high_hz: S.high });
+      send(L.msg.rx(Object.assign({ squelch_db: S.sq }, Cfg.rxFields(ST, S.mode))));
+      if (S.audioOn && S.mode !== oldMode) sendAudio();
+    }
   }
   function setCapture() {
     S.bounds = L.captureBounds(S.cap); S.full = L.fullBounds(S.cap);
@@ -701,16 +769,15 @@
     fetchInfo(); clearInterval(S.infoTimer); S.infoTimer = setInterval(() => { if (S.welcome) fetchInfo(); }, 15000);   // the listener count of the header
     if (m.server && m.server.name) { $("srvName").textContent = m.server.name; }
     buildModes(m.demods); buildDecoders(m.decoders);
-    const last = store.get("last", null);
-    if (last && last.f >= S.bounds.start && last.f <= S.bounds.stop && m.demods.includes(last.m)) {
-      S.freq = last.f; S.mode = last.m; S.low = last.lo; S.high = last.hi; S.sq = last.sq != null ? last.sq : -150;
-    } else { S.freq = Math.round(m.capture.centre_hz); S.mode = m.demods.includes("nfm") ? "nfm" : m.demods[0]; const d = L.MODE_DEFAULT[S.mode]; S.low = d[0]; S.high = d[1]; }
+    // A newly opened page starts where the host is centred. A reconnect
+    // can keep the live tuning of this tab if that channel is still available.
+    if (!S.tunedCapture || S.freq < S.bounds.start || S.freq > S.bounds.stop || !m.demods.includes(S.mode) ||
+        L.rangeCheck(S.ranges, S.mode, S.freq, S.low, S.high, S.cap) !== "ok") tuneAtCaptureCentre();
     if (L.rangeActive(S.ranges)) { const sn = L.rangeSnap(S.ranges, S.mode, S.freq, S.low, S.high, S.cap); if (sn !== null) S.freq = Math.round(sn); }
-    if (last && last.f && S.view && (S.freq < S.view.start || S.freq > S.view.stop)) S.view = null;
     renderRangeInfo(); buildBands();
     renderMode(); renderFreq(); renderSquelch();
     S.control = m.control || null; renderControl();
-    if (!S.control || S.control.can_tune) send(L.msg.tune({ freq_hz: S.freq, mode: S.mode, low_hz: S.low, high_hz: S.high }));
+    if (!S.control || S.control.can_tune) sendTune({ mode: S.mode, low_hz: S.low, high_hz: S.high });
     send(L.msg.rx(Object.assign({ squelch_db: S.sq }, Cfg.rxFields(ST, S.mode))));
     requestSpan();
     if (S.audioOn) { S.audioSeq = -1; sendAudio(); }
@@ -763,12 +830,18 @@
     const box = $("bandList"); box.textContent = ""; box.className = "bandlist";
     for (const b of bands) {
       const slice = S.full ? L.bandSlice({ start: b.s, stop: b.e }, S.bounds) : null;
-      const btn = el("button", null, b.n); btn.type = "button"; btn.disabled = !slice || !L.rangeOverlaps(S.ranges, b.s, b.e, 1000);
+      const btn = el("button", null, b.n); btn.type = "button";
+      btn.disabled = !slice || !L.rangeOverlaps(S.ranges, slice.start, slice.stop, 1000);
+      if (btn.disabled) btn.title = t("bands.outside");
       btn.dataset.s = b.s; btn.dataset.e = b.e; btn.appendChild(el("span", "f", fmtMHz(b.s) + " - " + fmtMHz(b.e) + " MHz"));
       btn.addEventListener("click", () => {
         const f = L.clamp(b.f, slice.start, slice.stop); setView(slice);
-        if (ST.autoMode && S.welcome && S.welcome.demods.includes(b.m)) { S.mode = b.m; const d = L.MODE_DEFAULT[b.m]; S.low = d[0]; S.high = d[1]; renderMode(); sendTune({ mode: b.m }); }
-        setFreq(f, true);
+        if (ST.autoMode && S.welcome && S.welcome.demods.includes(b.m) && b.m !== S.mode) {
+          S.mode = b.m; [S.low, S.high] = L.MODE_DEFAULT[b.m]; renderMode();
+          setFreq(f, true, { mode: S.mode, low_hz: S.low, high_hz: S.high });
+          if (S.mode === "wfm") send(L.msg.rx({ deemph_us: ST.deemphUs }));
+          if (S.audioOn) sendAudio();
+        } else setFreq(f, true);
       });
       box.appendChild(btn);
     }
@@ -888,7 +961,7 @@
   // ---------- the Settings panel: built from the schema in onair-settings.js ----------
   const LANG_NAMES = { en: "English", lt: "Lietuvių", de: "Deutsch" };
   const SET_ORDER = {
-    receiver: ["agc", "gainDb", "deemphUs", "audioCodec", "audioRate", "step", "autoMode"],
+    receiver: ["agc", "gainDb", "deemphUs", "audioCodec", "audioRate", "step", "autoMode", "snapFm"],
     display: ["palette", "rangeMode", "range", "floorAdj", "minDb", "maxDb", "wfFps", "fftBins", "smooth", "peakHold", "showBands", "showMarks", "showGrid"],
     layout: ["theme", "lang", "layout", "panelLeft", "panelRight", "scale", "keys", "reduceMotion"],
   };
@@ -1039,7 +1112,7 @@
     pal = L.makePalette(S.palette);
     $("freqType").addEventListener("click", typeFreq);
     $("bw").addEventListener("input", (e) => setBandwidth(+e.target.value));
-    $("sq").addEventListener("input", (e) => { S.sq = +e.target.value; renderSquelch(); persist(); send(L.msg.rx({ squelch_db: S.sq })); });
+    $("sq").addEventListener("input", (e) => { S.sq = +e.target.value; renderSquelch(); send(L.msg.rx({ squelch_db: S.sq })); });
     $("vol").addEventListener("input", (e) => { S.volume = +e.target.value; store.set("vol", S.volume); renderVolume(); });
     $("audioBtn").addEventListener("click", toggleAudio);
     $("muteBtn").addEventListener("click", () => { S.muted = !S.muted; renderAudio(); applyVolume(); });
@@ -1097,6 +1170,13 @@
     document.addEventListener("click", closeMenus);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
     $("mFull").addEventListener("click", () => { if (S.full) setView({ start: S.full.start, stop: S.full.stop }); });
+    $("panSlider").addEventListener("input", (e) => {
+      if (!S.view || !S.full) return;
+      const span = S.view.stop - S.view.start;
+      const start = S.full.start + (+e.target.value / 1000) * (S.full.stop - S.full.start - span);
+      setView({ start, stop: start + span }, true);
+    });
+    $("panSlider").addEventListener("change", () => { redrawWaterfall(); requestSpan(); });
     $("zoomSlider").addEventListener("input", (e) => {
       if (!S.view || !S.full) return; const full = S.full.stop - S.full.start, mn = L.MIN_SPAN || 1000, sp = full * Math.pow(mn / full, +e.target.value / 100), c = (S.view.start + S.view.stop) / 2;
       setView({ start: c - sp / 2, stop: c + sp / 2 });

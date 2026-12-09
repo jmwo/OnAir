@@ -270,14 +270,12 @@ void WebHub::dspLoop() {
 }
 
 void WebHub::reconfigureCapture(double centre, double rate) {
-    const bool rateChanged = rate != rateHz_;
     centreHz_ = centre; rateHz_ = rate;
     pubCentre_ = centre; pubRate_ = rate;
-    if (rateChanged) {
-        fft_.configure(rate);
-        wf_.configure(rate, 30);
-        wfSeen_ = 0;
-    }
+    // Do not mix samples from two hardware centres in one FFT or waterfall row.
+    fft_.configure(rate);
+    wf_.configure(rate, 30);
+    wfSeen_ = 0;
     std::vector<std::shared_ptr<Session>> ss;
     {
         std::lock_guard<std::mutex> g(mu_);

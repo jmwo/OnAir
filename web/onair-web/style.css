@@ -132,7 +132,6 @@ button.tab:hover { background: var(--tab-h); }
 .segbar b { position: absolute; top: 0; bottom: 0; width: 11px; background: var(--warn); left: 0; }
 .segbar u { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 2px solid var(--bad); text-decoration: none; }
 .sread { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--dim); }
-.sread #stext { color: var(--text); min-width: 3.4ch; }
 .sticks { flex: 1; display: flex; justify-content: space-between; font-size: 10px; }
 .volstrip { display: flex; align-items: center; gap: 6px; width: 250px; flex: none; position: relative; }
 .volstrip input[type=range] { flex: 1; }
@@ -316,3 +315,5 @@ html.compact .side { order: 2; } html.compact .left { order: 3; }
 html.compact .center .plotbox { height: min(48vh, 400px); min-height: 280px; }
 @media (max-width: 1100px) { html:not(.compact) .info, html:not(.compact) .centre { display: none; } }
 .maptools { flex-wrap: wrap; }
+
+.pan-slider { width: calc(100% - 1rem); margin: 0.25rem 0.5rem; }

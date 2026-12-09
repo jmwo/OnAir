@@ -202,6 +202,7 @@ struct DeviceInfo {
     // down to its end (seen on a BB60D and an SP145). The gain slider stays in view and is the user's.
     bool noAutoGain() const { return gainIsDigital() || (kind == Native && board == "signalhound"); }
     bool network = false;                  // reached over a network link, not USB (set where the name does not say "(network)": a Pluto found by mDNS)
+    std::string networkDefinition;       // serialized configured endpoint, for another process opening this source
     bool isNetwork() const { return network || name.find(" (network") != std::string::npos; }   // rtl_tcp, SpyServer, KiwiSDR, a Pluto by IP, ...
 };
 

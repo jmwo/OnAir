@@ -162,7 +162,7 @@ int main() {
     if (rl == kBadSock || wl == kBadSock) return 1;
     std::thread web(fakeWeb, wl);
     std::mutex m;
-    std::string gotId, gotReply;
+    std::string gotId, gotReply, secondReply;
     std::atomic<int> stage{0};
     std::atomic<int> sessions{0};
     std::thread relay([&] {
@@ -187,15 +187,18 @@ int main() {
                 const std::string part = "GET /web/v1/info HTTP/1.1\r\nHost: abc123.relay.example.org\r\nX-Forwarded-For: 6.6.6.6\r\n";
                 p.send(2, relayFrame(kRelayData, 7, part.data(), part.size()));
                 p.send(2, relayFrame(kRelayData, 7, "\r\n", 2));
-                std::string reply;
-                bool closed = false;
-                while (!closed && p.recv(msg) == 2) {
+                p.send(2, relayFrame(kRelayOpen, 8, "203.0.113.10", 12));
+                const std::string second = "GET /second HTTP/1.1\r\nHost: abc123.relay.example.org\r\n\r\n";
+                p.send(2, relayFrame(kRelayData, 8, second.data(), second.size()));
+                std::string replies[2];
+                bool closed[2]{};
+                while (!(closed[0] && closed[1]) && p.recv(msg) == 2) {
                     uint8_t t; uint32_t cid; const unsigned char* pl; size_t n;
-                    if (!relayParseFrame((const unsigned char*)msg.data(), msg.size(), t, cid, pl, n) || cid != 7) continue;
-                    if (t == kRelayData) reply.append((const char*)pl, n);
-                    else closed = true;
+                    if (!relayParseFrame((const unsigned char*)msg.data(), msg.size(), t, cid, pl, n) || cid < 7 || cid > 8) continue;
+                    if (t == kRelayData && !closed[cid - 7]) replies[cid - 7].append((const char*)pl, n);
+                    else if (t == kRelayClose) closed[cid - 7] = true;
                 }
-                { std::lock_guard<std::mutex> lk(m); gotReply = reply; }
+                { std::lock_guard<std::mutex> lk(m); gotReply = replies[0]; secondReply = replies[1]; }
                 stage = 1;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1000));   // the link stays up long enough to be seen online
                 shutdown(p.s, 2);   // the link is cut: the client must come back
@@ -231,6 +234,10 @@ int main() {
         CHECK(gotReply.find("HTTP/1.1 200 OK") == 0, "the web server's answer came back: %s", gotReply.c_str());
         CHECK(gotReply.find("X-Forwarded-For: 203.0.113.9\r\n") != std::string::npos && gotReply.find("6.6.6.6") == std::string::npos, "listener address set, forged one dropped: %s", gotReply.c_str());
         CHECK(gotReply.find("Connection: close") != std::string::npos && gotReply.find("GET /web/v1/info HTTP/1.1") != std::string::npos, "head intact");
+        CHECK(secondReply.find("HTTP/1.1 200 OK") == 0 &&
+              secondReply.find("GET /second HTTP/1.1") != std::string::npos &&
+              secondReply.find("X-Forwarded-For: 203.0.113.10\r\n") != std::string::npos,
+              "second concurrent reply stayed on its own connection: %s", secondReply.c_str());
     }
     RelayStatus st;
     CHECK(waitFor([&] { RelayStatus x; std::ifstream f(c.statusFile); std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); return relayParseStatus(t, x) && x.state != "off"; }, 2000), "status file written");

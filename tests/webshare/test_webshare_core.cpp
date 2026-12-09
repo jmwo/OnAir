@@ -34,7 +34,8 @@ static void testPrefsRoundTrip() {
     CHK(b.radioLabel == "HackRF Pro" && b.locDecimals == 1 && b.reach);
     // garbage lines and bad numbers keep the defaults
     const ShareSettings d = settingsFromText("centre_mhz=abc\nmax_users=-5\nlink=evil\nwhat\n=x\nloc_decimals=99\n");
-    CHK(d.centreMHz == 98.0 && d.maxUsers == 1 && d.link == "auto" && d.locDecimals == 5);
+    CHK(d.centreMHz == 98.0 && d.maxUsers == 1 && d.link == "relay" && d.locDecimals == 5);
+    CHK(settingsFromText("link=auto\n").link == "relay");
     CHK(settingsToText(ShareSettings{}) == settingsToText(settingsFromText("")));
     // the 3.6 settings
     ShareSettings n;
@@ -74,6 +75,30 @@ static void testPlan() {
     applyPreset(f, rangePresets()[0]);   // FM broadcast
     p = resolvePlan(f, hackrf());
     CHK(!f.wholeSpan && std::fabs(f.centreMHz - 97.75) < 1e-9 && p.rateHz >= 20.5e6 / 0.96 - 1 && p.rateHz < 20.5e6 / 0.96 + 1e4 + 1 && p.loHz <= 87.5e6 && p.hiHz >= 108e6);
+    RigCaps sdrconnect;
+    sdrconnect.board = "nrspst";
+    sdrconnect.maxRate = 10e6;
+    ShareSettings fm;
+    fm.wholeSpan = false;
+    fm.centreMHz = 93.2;
+    fm.spanMHz = 2.4;
+    p = resolvePlan(fm, sdrconnect);
+    CHK(p.rateHz == 10e6 && std::fabs(p.loHz - 88.4e6) < 1 && std::fabs(p.hiHz - 98e6) < 1);
+    onair_server::ConfigFile wide;
+    wide.parse(buildServerConf(fm, p, 8073, 8765, "", ""));
+    CHK(wide.get("web_allow_range").empty());
+    fm.limitToRange = true;
+    p = resolvePlan(fm, sdrconnect);
+    CHK(p.rateHz == 10e6 && std::fabs(p.loHz - 92e6) < 1 && std::fabs(p.hiHz - 94.4e6) < 1);
+    onair_server::ConfigFile fmConf;
+    fmConf.parse(buildServerConf(fm, p, 8073, 8765, "", ""));
+    CHK(fmConf.num("rate_msps", 0) == 10 && fmConf.get("web_allow_range") == "92-94.4MHz");
+    fm.centreMHz = 118.5;
+    CHK(resolvePlan(fm, sdrconnect).rateHz == 2.5e6);
+    fm.centreMHz = 93.2;
+    fm.rateAuto = false;
+    fm.rateMsps = 6;
+    CHK(resolvePlan(fm, sdrconnect).rateHz == 6e6);
     // no clamps: the owner's rate is used as it is, with a sentence when it is above what the radio reports
     ShareSettings o = s; o.rateAuto = false; o.rateMsps = 61.44;
     p = resolvePlan(o, hackrf());
@@ -148,6 +173,18 @@ static void testServerConf() {
     const std::string conf = buildServerConf(d, p, 8075, 8766, "", "0123456789abcdef0123456789abcdef");
     onair_server::ConfigFile c;
     c.parse(conf);
+    CHK(c.get("net_radio").empty() && c.flag("device_exact", false));
+    dect2::DeviceInfo nrsp;
+    nrsp.kind = dect2::DeviceInfo::Native;
+    nrsp.name = "SDRplay nRSP-ST via SDRconnect localhost:5454 (network)";
+    nrsp.networkDefinition = "nrspst,localhost,5454";
+    onair_server::ConfigFile network;
+    Plan networkPlan = resolvePlan(d, capsFromDevice(nrsp));
+    networkPlan.radioSettings = {{"antenna", "Antenna B"}, {"device", "SDRplay RSPdx"}};
+    network.parse(buildServerConf(d, networkPlan, 9073, 8765, "", ""));
+    CHK(network.get("device") == nrsp.name && network.get("net_radio") == nrsp.networkDefinition);
+    CHK(network.getAll("radio_option").size() == 2 && network.get("radio_option") == "device=SDRplay RSPdx");
+    CHK(network.num("web_port", 0) == 9073 && network.num("port", 0) == 8765);
     CHK(c.get("device") == "HackRF Pro" && c.flag("autostart", false) && c.get("mode") == "fm");
     CHK(std::fabs(c.num("freq_mhz", 0) - 97.75) < 1e-6 && std::fabs(c.num("rate_msps", 0) - p.rateHz / 1e6) < 1e-6 && c.num("gain_db", 0) == 33);
     CHK(c.num("port", 0) == 8766 && !c.flag("lan", true));
@@ -178,8 +215,11 @@ static void testServerConf() {
     CHK(c4.flag("web_relay", false) && c4.get("web_relay_url") == "wss://relay.on-air.dev/relay/v1/host" && c4.flag("web_trust_proxy", false) && c4.get("web_bind") == "127.0.0.1");
     CHK(c4.get("web_max_per_ip") == "3" && c4.get("web_cpu_cap_pct") == "60" && c4.get("web_max_kbps") == "4000" && c4.get("web_idle_min") == "15" && c4.get("web_public_max_min") == "60");
     CHK(c4.get("web_max_bins") == "2048" && c4.get("web_max_fps") == "12" && c4.get("web_antenna") == "Loop");
-    CHK(relayStatusUrl("wss://relay.on-air.dev/relay/v1/host") == "https://relay.on-air.dev/relay/v1/status");
-    CHK(relayStatusUrl("ws://127.0.0.1:8080/relay/v1/host") == "http://127.0.0.1:8080/relay/v1/status" && relayStatusUrl("").empty());
+    CHK(listingAvailable(rl, "https://radio.example.org/"));
+    CHK(!listingAvailable(rl, "") && !listingAvailable(rl, "http://192.168.1.2:8073/"));
+    ShareSettings local;
+    local.link = "lan";
+    CHK(!listingAvailable(local, "https://radio.example.org/"));
     ShareSettings iv; iv.inviteOnly = true; iv.password = "secret-password";
     onair_server::ConfigFile c5; c5.parse(buildServerConf(iv, resolvePlan(iv, rtl()), 8073, 8765, "", ""));
     CHK(c5.get("web_auth") == "invite" && c5.get("web_password").empty());
@@ -206,7 +246,7 @@ static void testDirectoryConf() {
     const std::string conf = buildDirectoryConf(s, p, 8073, "https://a-b.trycloudflare.com", "abc123def456", "/tmp/x/web_directory.key");
     onair_server::ConfigFile c; c.parse(conf);
     CHK(c.flag("web_directory", false) && c.get("web_directory_url") == "https://web.on-air.dev" && c.get("web_public_url") == "https://a-b.trycloudflare.com");
-    CHK(c.get("web_directory_radio") == "HackRF Pro" && c.get("web_directory_ack") == "abc123def456" && c.flag("web_directory_reach", false) && c.get("web_directory_freq") == coverageText(p));
+    CHK(c.get("web_directory_radio") == "HackRF Pro" && c.get("web_directory_ack") == "abc123def456" && c.flag("web_directory_reach", false) && c.get("web_directory_freq").empty());
     bool made2 = false;
     onair_web::WebSettings w = onair_web::loadWebSettings(c, made2);
     CHK(w.directory.on && w.directory.loc == "54.6872,25.2797" && w.directory.locDecimals == 1 && w.directory.keyFile == "/tmp/x/web_directory.key");
@@ -241,7 +281,7 @@ static void testStep2() {
     step2PreviewResult(st, "error=the location must be \"latitude,longitude\"", false);
     CHK(st.s == Step2::PreviewFailed && st.problem.message.find("latitude") != std::string::npos && !st.problem.advice.empty());
     st.s = Step2::Previewing;
-    step2PreviewResult(st, "ack=9f3c01a7b2de\n---\nOnAir Web directory: every 300 s ...\n  {json}\n", true);
+    step2PreviewResult(st, "onair-server: OnAir Web admin token made\nack=9f3c01a7b2de\n---\nOnAir Web directory: every 300 s ...\n  {json}\n", true);
     CHK(st.s == Step2::PreviewReady && st.ack == "9f3c01a7b2de" && st.preview.find("every 300 s") != std::string::npos && st.problem.message.empty());
     st.s = Step2::Previewing;
     step2PreviewResult(st, "", false);
@@ -353,9 +393,9 @@ static void testListeners() {
     ShareSettings s;
     RigCaps rig = hackrf();
     const std::string e = easySummary(s, rig, resolvePlan(s, rig));
-    CHK(e.find("public link") != std::string::npos && e.find("anyone") != std::string::npos);
-    // 3.7: the default link is automatic, the location coarse, the password never written as text
-    CHK(s.link == "auto" && s.locDecimals == 1 && !s.accessPassword && !s.autostart);
+    CHK(e.find("OnAir SDR relay") != std::string::npos && e.find("anyone") != std::string::npos);
+    // 3.7: the default link uses the relay, the location coarse, the password never written as text
+    CHK(s.link == "relay" && s.locDecimals == 1 && !s.accessPassword && !s.autostart);
     ShareSettings legacy = settingsFromText("password=correct-horse-staple\nlink=relay\n");
     CHK(legacy.accessPassword && legacy.password.empty() && onair_web::passwordMatchesHash("correct-horse-staple", legacy.passwordHash) && !onair_web::passwordMatchesHash("wrong", legacy.passwordHash));
     CHK(settingsToText(legacy).find("correct-horse-staple") == std::string::npos);
@@ -373,15 +413,19 @@ static void testListeners() {
     CHK(locationText(54.6872, 25.2797, 1) == "54.7,25.3" && locationText(0, 0, 1).empty());
     ShareSettings dflt; const std::string cd = buildServerConf(dflt, resolvePlan(dflt, tr), 8073, 8765, "", "token01234567890123456789");
     CHK(cd.find("web_relay=1") != std::string::npos && cd.find("web_allow_tx") == std::string::npos && cd.find("web_control") == std::string::npos && cd.find("web_password") == std::string::npos);
-    // a link from the internet always confines listeners to the shared span, even with limit_to_range off; a LAN link leaves it to the owner
-    CHK(cd.find("web_allow_range=") != std::string::npos && cd.find("web_allow_range=" + rangeSpecMHz(resolvePlan(dflt, tr).loHz, resolvePlan(dflt, tr).hiHz) + "MHz") != std::string::npos);
+    // With no fixed restriction, listeners follow the live capture rather than its startup location.
+    CHK(cd.find("web_allow_range=") == std::string::npos);
+    dflt.limitToRange = true;
+    const Plan fixed = resolvePlan(dflt, tr);
+    CHK(buildServerConf(dflt, fixed, 8073, 8765, "", "").find("web_allow_range=" + coverageText(fixed) + "MHz") != std::string::npos);
+    CHK(buildDirectoryConf(dflt, fixed, 8073, "https://radio.example.org/", "", "key").find("web_directory_freq=" + coverageText(fixed)) != std::string::npos);
     ShareSettings lan0; lan0.link = "lan"; lan0.limitToRange = false;
     CHK(buildServerConf(lan0, resolvePlan(lan0, tr), 8073, 8765, "", "").find("web_allow_range=") == std::string::npos);
 }
 
 // 4.9: internet listeners get no password wall (the listener page at "/", the app at /app/ watch-only), and the share lists the radio in the same click
 static void testInternetListeners() {
-    ShareSettings d; d.maxUsers = 12;   // the default link: auto (relay first)
+    ShareSettings d; d.maxUsers = 12;   // the default link: relay
     onair_server::ConfigFile c; c.parse(buildServerConf(d, resolvePlan(d, rtl()), 8073, 8765, "", ""));
     CHK(c.get("app_home") == "0" && c.flag("app_public", false) && c.flag("app_public_tune", false) && c.get("app_public_max") == "12");
     CHK(c.get("web_auth") == "open" && c.get("web_control").empty());   // visitors tune inside the span the owner set (never a hardware retune); the radio's centre, gain and hardware stay the owner's

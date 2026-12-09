@@ -1066,6 +1066,7 @@ void saveBiasTee(const App& a);   // toolbar_source.cpp: the "Sample rate" contr
 // The radio's own settings (DeviceInfo::settings, TuneSettings::radio), saved per radio: the key a radio is saved under, loading the
 // selected radio's values into a.tune.radio when another radio was chosen, saving them after a change
 std::string radioKeyOf(const DeviceInfo& d);
+std::map<std::string, std::string> radioSettingsFor(const App& a, const DeviceInfo& device);
 void syncRadioSettings(App& a);
 void saveRadioSettings(const App& a);
 std::string openFileDialog();

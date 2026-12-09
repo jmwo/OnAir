@@ -101,6 +101,60 @@ static void testDemods() {
     }
 }
 
+static void testFmAudioGain() {
+    const double rate = 2.4e6;
+    for (const Demod mode : {Demod::Nfm, Demod::Wfm}) {
+        const double modulation = mode == Demod::Wfm ? 50.0 : 3.0;
+        const auto tone = [modulation](double t) {
+            const double phase = modulation * std::sin(2 * M_PI * 1000.0 * t);
+            return cf32((float)std::cos(phase), (float)std::sin(phase)) * 0.1f;
+        };
+        RxSettings s;
+        s.demod = mode;
+        s.audioRate = 12000;
+        s.deemphUs = 0;
+        s.agc = AgcMode::Slow;
+        s.gainDb = 30;
+        float autoLevel = 0, manualLevel = 0;
+        const auto automatic = runRx(rate, s, tone, 0.25, &autoLevel);
+        s.gainDb = -10;
+        CHECK(runRx(rate, s, tone, 0.25) == automatic, "%s AGC must ignore manual gain", demodName(mode));
+        s.agc = AgcMode::Off;
+        const auto quiet = runRx(rate, s, tone, 0.25, &manualLevel);
+        s.gainDb = 30;
+        const auto loud = runRx(rate, s, tone, 0.25);
+        const auto peak = [](const std::vector<float>& audio) {
+            float p = 0;
+            for (size_t i = 1200; i < audio.size(); ++i) p = std::max(p, std::fabs(audio[i]));
+            return p;
+        };
+        CHECK(peak(quiet) > 0 && peak(quiet) < peak(automatic) && peak(automatic) < peak(loud),
+              "%s manual gain changes the audio while AGC avoids clipping", demodName(mode));
+        CHECK(autoLevel == manualLevel, "%s the meter measures IQ, independently of audio gain", demodName(mode));
+    }
+}
+
+static void testFmCarrierOffset() {
+    RxSettings s;
+    s.demod = Demod::Wfm;
+    s.audioRate = 48000;
+    s.deemphUs = 50;
+    s.gainDb = 30;  // the automatic audio gain must ignore a stored manual value
+    for (const double rate : {2.5e6, 10e6}) {
+        const auto audio = runRx(rate, s, [](double t) {
+            const double phase = 2 * M_PI * 5000.0 * t + 5.0 * std::sin(2 * M_PI * 1000.0 * t)
+                               + 3.0 * std::sin(2 * M_PI * 12000.0 * t);
+            return cf32((float)std::cos(phase), (float)std::sin(phase)) * 0.1f;
+        }, 0.5);
+        constexpr size_t skip = 12000;
+        double mean = 0;
+        for (size_t i = skip; i < audio.size(); ++i) mean += audio[i];
+        CHECK(audio.size() > skip && std::fabs(mean / (audio.size() - skip)) < 0.01,
+              "FM carrier offset must not leave audible-path DC");
+        CHECK(toneFraction(audio, 48000, 12000.0, skip) > 0.25, "WFM audio must retain high frequencies");
+    }
+}
+
 static void testSelectivityAndSquelch() {
     const double rate = 2.4e6, fc = -400000;
     // a strong carrier 20 kHz away must not reach a 12.5 kHz NFM channel
@@ -158,6 +212,8 @@ static void testRejectsBadConfig() {
 int main() {
     testSlicePhase();
     testDemods();
+    testFmAudioGain();
+    testFmCarrierOffset();
     testSelectivityAndSquelch();
     testWaterfall();
     testRejectsBadConfig();

@@ -145,6 +145,13 @@ void ServerHost::refreshDevices(bool force) {
 }
 
 void ServerHost::pickDevice(const std::string& want) {
+    if (cfg_.flag("device_exact", false)) {
+        const auto device = std::find_if(devices_.begin(), devices_.end(), [&](const DeviceInfo& d) {
+            return d.name == want || (want == "test" && d.kind == DeviceInfo::Synthetic);
+        });
+        devIdx_ = device == devices_.end() ? -1 : (int)(device - devices_.begin());
+        return;
+    }
     if (want.empty()) {   // the first real radio, else the test signal
         devIdx_ = 0;
         for (size_t i = 0; i < devices_.size(); i++) if (devices_[i].isRadio()) { devIdx_ = (int)i; return; }
@@ -289,6 +296,12 @@ TuneSettings ServerHost::buildTune(const DeviceInfo& d) const {
     else if (d.isRadio() && mt && mt->stdMode == 22 && captureBwMhz_ <= 0) {   // Mesh on an RTL-SDR: 1.024 Msps for the 250 kHz channel, as in the window (#386)
         if (const double r = meshRtlRateHz(d.board, 250e3); r > 0) { t.sampleRate = r; t.basebandFilterHz = 0.45 * r; }
     }
+    if (d.name == cfg_.get("device")) {
+        for (const auto& option : cfg_.getAll("radio_option")) {
+            const size_t eq = option.find('=');
+            if (eq != std::string::npos && eq > 0) t.radio[option.substr(0, eq)] = option.substr(eq + 1);
+        }
+    }
     if (d.kind == DeviceInfo::Audio) {   // the sound-card settings: the same keys and defaults as the app (audio_if.h)
         static const char* const keys[] = {"audio_iq", "audio_chan", "audio_rate", "audio_if_hz", "audio_invert", "audio_gain_db", "audio_dc"};
         for (const char* k : keys) if (cfg_.has(k)) t.radio[k] = cfg_.get(k);
@@ -306,7 +319,10 @@ TuneSettings ServerHost::buildTune(const DeviceInfo& d) const {
 bool ServerHost::startLocked(std::string& err) {
     if (e_.running()) { err = "already running"; return false; }
     refreshDevices(false);
-    if (devIdx_ < 0 || devIdx_ >= (int)devices_.size()) { err = "no radio"; return false; }
+    if (devIdx_ < 0 || devIdx_ >= (int)devices_.size()) {
+        err = cfg_.flag("device_exact", false) ? "Configured radio not found: " + cfg_.get("device") : "no radio";
+        return false;
+    }
     const DeviceInfo& d = devices_[(size_t)devIdx_];
     const ModeEntry& m = modes_[(size_t)modeIdx_];
     FileOptions file;
@@ -421,6 +437,7 @@ void ServerHost::supervise(const std::string& path) {
             lastTry_ = nowSec();
             devicesAt_ = -1e9;
             refreshDevices(false);
+            if (cfg_.flag("device_exact", false)) pickDevice(cfg_.get("device"));
             std::string err;
             if (!startLocked(err)) { if (err != err_) fprintf(stderr, "onair-server: %s (trying again every 10 s)\n", err.c_str()); err_ = err; }
             else err_.clear();
@@ -477,11 +494,18 @@ bool ServerHost::setModeImpl(int family, const std::string& sub, std::string& er
 
 bool ServerHost::setFrequencyHz(double hz, std::string& err) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (!(hz > 0)) { err = "the frequency must be above zero"; return false; }
+    if (!std::isfinite(hz) || hz <= 0) { err = "the frequency must be above zero"; return false; }
+    if (hz == freqHz_) return true;
+    const double previous = freqHz_;
     freqHz_ = hz;
+    if (!retuneLocked(err)) {
+        freqHz_ = previous;
+        tune_.centerHz = previous;
+        return false;
+    }
     applyMonitor();
     saveState();
-    return retuneLocked(err);
+    return true;
 }
 
 bool ServerHost::setSampleRateHz(double hz, std::string& err) {

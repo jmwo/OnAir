@@ -29,6 +29,14 @@
 
 <main id="main">
   <section id="spectrumSec" class="tab on">
+    <div id="operatorBands" class="quick operator-bands" role="group" aria-label="Receiver bands" hidden>
+      <button type="button" data-centre-hz="14200000" title="Centre the receiver at 14.2 MHz">20 m</button>
+      <button type="button" data-centre-hz="97750000" title="Centre the receiver at 97.75 MHz">FM broadcast</button>
+      <button type="button" data-centre-hz="127500000" title="Centre the receiver at 127.5 MHz">Airband</button>
+      <button type="button" data-centre-hz="145000000" title="Centre the receiver at 145 MHz">2 m</button>
+      <button type="button" data-centre-hz="159250000" title="Centre the receiver at 159.25 MHz">Marine VHF</button>
+      <button type="button" data-centre-hz="435000000" title="Centre the receiver at 435 MHz">70 cm</button>
+    </div>
     <div class="spec-wrap">
       <canvas id="spec" width="1024" height="160"></canvas>
       <canvas id="wf" width="1024" height="260"></canvas>

@@ -9,9 +9,10 @@
 namespace webshare {
 
 // The first port from `start` that this computer can listen on (127.0.0.1), or 0.
-int freeLocalPort(int start) {
+int freeLocalPort(int start, int exclude) {
     dect2::netInit();
-    for (int p = start; p < start + 40; p++) {
+    for (int p = start; p <= 65535 && p < start + 40; p++) {
+        if (p == exclude) continue;
         dect2::sock_t s = socket(AF_INET, SOCK_STREAM, 0);
         if (s == dect2::kBadSock) return 0;
         sockaddr_in a{};

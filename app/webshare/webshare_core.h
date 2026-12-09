@@ -7,6 +7,7 @@
 // that turns the preview / status / test lines of `onair-server --directory-*` into what the window shows. Docs: docs/ONAIR-WEB-SHARING.md.
 #pragma once
 #include "dect2/source/source.h"
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@ struct RigCaps {
     double minHz = 0, maxHz = 0;                 // the tuning range the radio is specified for (0: not known)
     double minRate = 0, maxRate = 0, steadyRate = 0;   // complex sample rates (0: not known)
     bool network = false, test = false, isRadio = true;
+    std::string networkDefinition;
 };
 RigCaps capsFromDevice(const dect2::DeviceInfo& d);
 std::string capsLine(const RigCaps& c);          // "24 MHz - 1.77 GHz, up to 3.2 Msps"
@@ -51,7 +53,7 @@ struct ShareSettings {
     std::string password;             // only while it is being typed (kept in memory, never written to disk); empty: unchanged
     std::string passwordHash;         // what is saved and given to the server (pbkdf2$...): the plain password is on no disk
     bool accessPassword = false;      // the access mode "Password" (needs passwordHash)
-    std::string link = "auto";        // auto (default): the OnAir relay if it answers, else a Cloudflare tunnel, so one button works everywhere; relay: a public address through the OnAir relay service (an outbound connection, no helper program, no port forwarding); tunnel: the free Cloudflare quick tunnel; own: an https address you set up (a reverse proxy on this computer); lan: this network only
+    std::string link = "relay";       // relay by default; tunnel is an explicit Cloudflare choice; own and lan connect directly
     std::string relayUrl = "wss://relay.on-air.dev/relay/v1/host";   // link == "relay": the relay service (a different one can be set under Advanced)
     // access and safety
     bool inviteOnly = false;          // listeners need an invite link made in this window (overrides password)
@@ -93,6 +95,8 @@ ShareSettings settingsFromText(const std::string& text);        // unknown / bad
 // What will actually be captured
 struct Plan {
     std::string device;               // the radio's name as onair-server wants it
+    std::string networkDefinition;    // configured endpoint, including the radio-side port
+    std::map<std::string, std::string> radioSettings;
     double centreHz = 0, rateHz = 0;  // the capture
     double loHz = 0, hiHz = 0;        // what listeners can see and tune (96 % of the rate)
     std::string warning;              // empty, or a plain sentence (a centre outside the radio's range, a rate above what it reports)
@@ -122,7 +126,7 @@ void setGroup(ShareSettings& s, const std::string& group, bool on);
 // The sharing server's settings file. publicUrl empty while there is no address yet.
 // True when a share with these settings also lists the radio on the public directory (one click: no separate step).
 bool listsOnShare(const ShareSettings& s);
-std::string relayStatusUrl(const std::string& relayUrl);   // wss://host/relay/v1/host -> https://host/relay/v1/status ("" when not a relay address)
+bool listingAvailable(const ShareSettings& s, const std::string& url);
 std::string buildServerConf(const ShareSettings& s, const Plan& plan, int port, int apiPort, const std::string& publicUrl, const std::string& adminToken);
 // The listing program's settings file (preview and heartbeat): the same name / address / radio / coverage as the server, the directory, and the confirmation code.
 std::string buildDirectoryConf(const ShareSettings& s, const Plan& plan, int port, const std::string& publicUrl, const std::string& ack, const std::string& keyFile);
@@ -138,7 +142,7 @@ struct Step2State {
     long long fails = 0, lastOk = 0, lastTry = 0, nextTry = 0, startedAt = 0;
 };
 // the output of `onair-server --directory-preview`: "ack=CODE\n---\nTEXT" or "error=TEXT"
-void step2PreviewResult(Step2State& st, const std::string& output, bool exitedOk);
+void step2PreviewResult(Step2State& st, const std::string& output, bool completed);
 void step2Confirm(Step2State& st, long long now);               // PreviewReady -> Listing
 // the contents of web_directory_status.json (empty: not written yet); `alive` = the listing program still runs
 void step2Status(Step2State& st, const std::string& statusJson, bool alive, long long now);

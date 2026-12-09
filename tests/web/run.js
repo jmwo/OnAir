@@ -189,10 +189,13 @@ test("palette", () => {
   assert.deepStrictEqual(Array.from(L.makePalette("grey").slice(765)), [255, 255, 255]);
   assert.deepStrictEqual(Array.from(L.makePalette("nope")), Array.from(L.makePalette("amber")));
 });
-test("s-meter", () => {
-  assert.strictEqual(L.sMeter(-66).text, "S9"); assert.strictEqual(L.sMeter(-120).text, "S0"); assert.strictEqual(L.sMeter(-200).text, "S0");
-  assert.strictEqual(L.sMeter(-90).s, 5); assert.strictEqual(L.sMeter(-46).text, "S9+20"); assert.strictEqual(L.sMeter(NaN).text, "S0");
-  assert.ok(L.sMeter(-30).frac <= 1 && L.sMeter(-200).frac === 0);
+test("dBFS meter spans the full scale without fake S units", () => {
+  const meter = L.signalLevelFraction;
+  assert.strictEqual(meter(-120), 0);
+  assert.strictEqual(meter(-60), 0.5);
+  assert.ok(meter(-59) < meter(-30) && meter(-30) < 1);
+  assert.strictEqual(meter(0), 1);
+  assert.strictEqual(meter(NaN), 0);
 });
 test("decoder tables render any JSON shape", () => {
   const t = L.toTable([{ icao: "4CA123", alt: 36000 }, { icao: "400ABC", spd: 450 }]);
@@ -227,6 +230,24 @@ test("jitter buffer: primes, plays, resamples, underruns, resyncs", () => {
   // interpolation between chunks is continuous
   const q = new RingPlayer(12000, 0.0001, 1); q.push(Float32Array.of(0, 1), 12000); q.push(Float32Array.of(2, 3), 12000);
   const o = new Float32Array(4); q.pull(o); assert.deepStrictEqual(Array.from(o), [0, 1, 2, 3]);
+});
+
+test("FM click snaps once to a nearby permitted station, not to noise", () => {
+  const tones = { bins: 100, startHz: 92.5e6, stopHz: 93.5e6, floorDb: -110, topDb: -40, levels: new Uint8Array(100).fill(20) };
+  assert.strictEqual(L.snapBroadcastFm(tones, 93.18e6, () => true), 93.18e6);
+  tones.levels.fill(170, 64, 76);
+  assert.strictEqual(L.snapBroadcastFm(tones, 93.18e6, () => true), 93.2e6);
+  assert.strictEqual(L.snapBroadcastFm(tones, 93.18e6, (f) => f !== 93.2e6), 93.18e6);
+});
+test("UKW starts in WFM when offered and allowed", () => {
+  const cap = { centre_hz: 98e6, rate_hz: 10e6 };
+  const demods = ["am", "nfm", "wfm"];
+  assert.strictEqual(L.initialMode(demods, null, cap), "wfm");
+  assert.strictEqual(L.initialMode(["am", "nfm"], null, cap), "nfm");
+  assert.strictEqual(L.initialMode(demods, null, { ...cap, centre_hz: 145e6 }), "nfm");
+  assert.strictEqual(L.initialMode(demods, null, { ...cap, centre_hz: 127.5e6 }), "am");
+  const ranges = L.readRanges({ restricted: true, allow: [{ lo: 95e6, hi: 101e6, modes: ["am"] }] });
+  assert.strictEqual(L.initialMode(demods, ranges, cap), "am");
 });
 
 test("host frequency ranges: check, snap, hidden parts, modes", () => {

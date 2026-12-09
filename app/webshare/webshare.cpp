@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Kristijonas Adomaitis and OnAir contributors
 
-// Server > Share on web: the OnAir Web setup window. Step 1 shares the radio on the web (onair-server --web plus a free Cloudflare quick tunnel), step 2 lists
+// Server > Share on web: the OnAir Web setup window. Step 1 shares the radio on the web (onair-server --web with a choice of public or local access), step 2 lists
 // it on the public directory after an exact preview. The owner chooses the radio, the centre and span, the decoders, who may listen and what the listing says
 // (webshare_core.h holds those choices and the logic; this file is the window and the child programs).
 //
@@ -11,6 +11,7 @@
 #include "webshare.h"
 #include "webshare_core.h"
 #include "qr.h"
+#include "server_config.h"
 #include "../app.h"
 #include "../platform/platform.h"
 #include "../ui/typography.h"
@@ -70,7 +71,6 @@ struct G {
     std::vector<Job> jobs;
     bool open = false, demo = false;
     RelayView relay;                    // the relay client's status file (web_relay_status.json)
-    bool relayFallback = false;         // the relay did not come up in time: the Cloudflare tunnel carries the link meanwhile
     std::vector<UserRow> users;         // the listeners (admin API), refreshed every 2 s while sharing
     std::vector<BanRow> bans;
     std::string inviteNote, inviteLinkText;
@@ -94,13 +94,15 @@ std::string slurp(const fs::path& p, size_t maxBytes = 1 << 20) {
     return s;
 }
 
-void writeFile(const fs::path& p, const std::string& text, bool secret) {
+bool writeFile(const fs::path& p, const std::string& text, bool secret) {
+    std::ofstream f(p, std::ios::trunc | std::ios::binary);
+    if (!f) return false;
     std::error_code ec;
-    {
-        std::ofstream f(p, std::ios::trunc | std::ios::binary);
-        f << text;
-    }
     if (secret) fs::permissions(p, fs::perms::owner_read | fs::perms::owner_write, ec);
+    if (ec) return false;
+    f << text;
+    f.close();
+    return bool(f);
 }
 
 std::string lastLines(const std::string& s, int n) {
@@ -263,6 +265,13 @@ RigCaps currentRig(const std::vector<RigCaps>& rigs, const ShareSettings& S) {
     return r;
 }
 
+Plan sharePlan(const App& a, const ShareSettings& settings, const RigCaps& rig) {
+    Plan plan = resolvePlan(settings, rig);
+    const auto device = std::find_if(a.devices.begin(), a.devices.end(), [&](const dect2::DeviceInfo& d) { return d.name == rig.name; });
+    if (device != a.devices.end()) plan.radioSettings = radioSettingsFor(a, *device);
+    return plan;
+}
+
 // ---------------------------------------------------------------- step 1
 std::string serverConfText(const ShareSettings& S, const Plan& plan) { return buildServerConf(S, plan, g.port, g.apiPort, "", g.adminToken); }
 
@@ -277,6 +286,7 @@ std::string stripPolicy(const std::string& conf) {   // the lines the running se
 }
 
 bool waitForServer(long pid, int seconds, std::string& why) {
+    std::string radioError;
     for (int i = 0; i < seconds * 10; i++) {
         if (g.cancel) return false;
         if (!plat::childAlive(pid)) {
@@ -287,20 +297,38 @@ bool waitForServer(long pid, int seconds, std::string& why) {
         if (i % 5 == 0) {
             int st = 0;
             const std::string body = curlGet("http://127.0.0.1:" + std::to_string(g.port) + "/web/v1/info", 2, &st);
-            if (st == 200 && body.find("\"proto\"") != std::string::npos) return true;
+            if (st == 200 && body.find("\"proto\"") != std::string::npos) {
+                const std::string status = curlGet("http://127.0.0.1:" + std::to_string(g.apiPort) + "/api/v1/status", 2, &st);
+                onair_web::Json state;
+                std::string parseError;
+                if (st == 200 && onair_web::jsonParse(status, state, parseError)) {
+                    const auto* running = state.get("running");
+                    if (running && running->kind == onair_web::Json::Bool && running->b) return true;
+                    const auto* error = state.get("error");
+                    if (error && error->kind == onair_web::Json::Str) radioError = error->str;
+                }
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    why = "The web server did not answer within " + std::to_string(seconds) + " seconds. " + lastLines(slurp(dir() / "server.log", 8192), 3);
+    if (!radioError.empty()) { why = radioError; return false; }
+    why = "The web server and receiver did not become ready within " + std::to_string(seconds) + " seconds. " + lastLines(slurp(dir() / "server.log", 8192), 3);
     return false;
 }
 
 bool startServer(const ShareSettings& S, const Plan& plan, std::string& err) {
     endChild(g.serverPid);
     const std::string conf = serverConfText(S, plan);
-    writeFile(dir() / "server.conf", conf, true);
+    const fs::path configPath = dir() / "server.conf";
+    onair_server::ConfigFile previous;
+    previous.load(configPath.string());
+    const std::string ownerHash = previous.get("app_password_hash");
+    onair_server::ConfigFile next;
+    next.parse(conf);
+    if (!ownerHash.empty()) next.set("app_password_hash", ownerHash);
+    if (!next.save(configPath.string(), err)) return false;
     std::string e;
-    const long pid = plat::spawnChild(serverBinary(), {"--config", (dir() / "server.conf").string(), "--web", "--web-port", std::to_string(g.port), "--port", std::to_string(g.apiPort)},
+    const long pid = plat::spawnChild(serverBinary(), {"--config", configPath.string()},
                                       (dir() / "server.log").string(), e);
     if (!pid) { err = e + ": onair-server is part of the OnAir SDR package; it was not found beside the program (" + serverBinary() + ")"; return false; }
     g.serverPid = pid;
@@ -322,7 +350,7 @@ void shareWorker(ShareSettings S, RigCaps rig, Plan plan) {
     g.shareRunning = true;
     g.cancel = false;
     auto bail = [](const std::string& why, const std::string& adv) { fail(why, adv); endChild(g.tunnelPid); endChild(g.dirPid); endChild(g.serverPid); g.shareRunning = false; };
-    { std::lock_guard<std::mutex> l(g.m); g.url.clear(); g.error.clear(); g.advice.clear(); g.stats = ShareStats{}; g.publicState = -1; g.publicNote.clear(); g.applyNote.clear(); g.relay = RelayView{}; g.relayFallback = false; g.users.clear(); g.bans.clear(); g.inviteNote.clear(); g.inviteLinkText.clear(); }
+    { std::lock_guard<std::mutex> l(g.m); g.url.clear(); g.error.clear(); g.advice.clear(); g.stats = ShareStats{}; g.publicState = -1; g.publicNote.clear(); g.applyNote.clear(); g.relay = RelayView{}; g.users.clear(); g.bans.clear(); g.inviteNote.clear(); g.inviteLinkText.clear(); }
     { std::error_code ec; fs::remove(dir() / "web_relay_status.json", ec); }
     g.phase = Phase::Starting;
     setStage(tr("Cleaning up an earlier run ..."));
@@ -331,34 +359,28 @@ void shareWorker(ShareSettings S, RigCaps rig, Plan plan) {
         g.port = freeLocalPort(S.port) == S.port ? S.port : 0;
         if (!g.port) { bail(tr("The port you chose is already in use."), tr("Another program (or another copy of OnAir SDR) uses it. Choose another port under Advanced > Server settings, or set it to 0 for automatic.")); return; }
     } else g.port = freeLocalPort(8073);
-    g.apiPort = freeLocalPort((g.port ? g.port : 8073) + 1 > 8765 ? (g.port ? g.port : 8073) + 1 : 8765);
+    g.apiPort = freeLocalPort(8765, g.port);
     if (!g.port || !g.apiPort) { bail(tr("No free port on this computer."), tr("Close the programs that use ports 8073 to 8112, or restart the computer, and try again.")); return; }
     g.adminToken = newToken();
     writeAdminHeader();
     setStage(tr("Opening the radio and starting the web server ..."));
     std::string err;
-    if (!startServer(S, plan, err)) { bail(tr("The web server program is missing."), err + "  " + tr("Reinstall OnAir SDR: the server program is part of the package.")); return; }
+    if (!startServer(S, plan, err)) { bail(tr("The web server could not be started."), err); return; }
     if (!waitForServer(g.serverPid, 30, err)) {
         if (!g.cancel) bail(tr("The web server did not start."), err + "  " + tr("Is the radio used by another program? Close it, or choose another radio on the Radio tab."));
         else g.shareRunning = false;
         return;
     }
     std::string url;
-    std::string mode = S.link;
-    const bool autoLink = mode == "auto";
-    if (mode == "relay" || autoLink) {
+    const std::string& mode = S.link;
+    if (mode == "relay") {
         setStage(tr("Connecting to the relay ..."));
         RelayView rv;
-        // a status check first: a relay that does not answer at all goes to the fallback at once, not after the 25 s wait below
-        int hs = 0;
-        const std::string hb = curlGet(relayStatusUrl(S.relayUrl), 5, &hs);
-        const bool relayDown = !(hs == 200 && hb.find("\"ok\":true") != std::string::npos);
-        if (relayDown) rv.message = "the relay status check failed (HTTP " + std::to_string(hs) + ")";
-        for (int i = 0; i < 250 && !g.cancel && !relayDown; i++) {   // 25 s: the relay answers in a second or two when it is reachable
+        // The child's relay connection is the source of truth for the public link.
+        for (int i = 0; i < 250 && !g.cancel; i++) {
             if (parseRelayStatus(slurp(dir() / "web_relay_status.json", 4096), rv)) {
                 if (rv.state == "online" && !rv.url.empty()) { url = rv.url; break; }
                 if (rv.state == "failed") break;
-                if (autoLink && i > 40 && rv.state == "retrying") break;   // automatic: do not make the owner wait for a relay that is not there
             }
             if (!plat::childAlive(g.serverPid)) break;
             if (slurp(dir() / "server.log", 8192).find("web_relay_error=") != std::string::npos) break;
@@ -368,16 +390,9 @@ void shareWorker(ShareSettings S, RigCaps rig, Plan plan) {
         if (url.empty()) {
             const std::string why = rv.message.empty() ? lastLines(slurp(dir() / "server.log", 8192), 2) : rv.message;
             const std::string adv = rv.advice.empty() ? std::string(tr("Check the internet connection.")) : rv.advice;
-            if (!findHelper().empty()) {   // the Cloudflare helper is there: it carries the link until the relay answers (the server keeps trying)
-                { std::lock_guard<std::mutex> l(g.m); g.relayFallback = true; g.applyNote = std::string(tr("The OnAir SDR relay did not answer, so a Cloudflare tunnel is used for now. The link switches to the relay by itself when it answers.")) + " [" + why + "]"; }
-                mode = "tunnel";
-            } else if (autoLink) {   // one button must keep working: ask once for the free helper, then this worker runs again from the start
-                endChild(g.serverPid); endChild(g.dirPid);
-                { std::lock_guard<std::mutex> l(g.m); g.stage.clear(); }
-                g.phase = Phase::NeedHelper;
-                g.shareRunning = false;
-                return;
-            } else { bail(tr("The OnAir SDR relay did not answer."), adv + "  [" + why + "]  " + tr("You can also choose the Cloudflare tunnel under Advanced > Access and listing > How listeners reach you.")); return; }
+            bail(tr("The OnAir SDR relay did not answer."), adv + "  [" + why + "]  " +
+                 tr("Choose Only my network or the Cloudflare tunnel under Advanced > Access and listing > How listeners reach you."));
+            return;
         } else {
             setStage(tr("Waiting until the public address answers ..."));
             bool up = false;
@@ -521,7 +536,7 @@ void stopWorker() {
     {
         std::lock_guard<std::mutex> l(g.m);
         g.url.clear(); g.stage.clear(); g.stats = ShareStats{}; g.publicState = -1;
-        g.relay = RelayView{}; g.relayFallback = false; g.users.clear(); g.bans.clear(); g.inviteLinkText.clear(); g.inviteNote.clear();
+        g.relay = RelayView{}; g.users.clear(); g.bans.clear(); g.inviteLinkText.clear(); g.inviteNote.clear();
         g.s2 = Step2State{};
     }
     g.autoListPending = false;
@@ -579,18 +594,24 @@ std::string dirSigOf(const ShareSettings& S, const Plan& plan, const std::string
 void previewWorker(ShareSettings S, Plan plan, std::string url) {
     g.previewRunning = 1;
     const std::string conf = dirSigOf(S, plan, url);
-    writeFile(dir() / "directory.conf", conf, true);
     std::string err;
-    const fs::path log = dir() / "preview.log";
-    const long pid = plat::spawnChild(serverBinary(), {"--config", (dir() / "directory.conf").string(), "--directory-preview"}, log.string(), err);
     std::string out;
-    if (pid) {
-        for (int i = 0; i < 300 && plat::childAlive(pid) && !g.cancel; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        if (plat::childAlive(pid)) plat::killChild(pid);
-        out = slurp(log, 16384);
-    } else out = "error=" + err;
+    bool completed = false;
+    const fs::path config = dir() / "directory.conf";
+    const fs::path log = dir() / "preview.log";
+    if (!writeFile(config, conf, true)) {
+        out = "error=Could not write " + config.string();
+    } else {
+        const long pid = plat::spawnChild(serverBinary(), {"--config", config.string(), "--directory-preview"}, log.string(), err);
+        if (pid) {
+            for (int i = 0; i < 300 && plat::childAlive(pid) && !g.cancel; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            completed = !g.cancel && !plat::childAlive(pid);
+            if (!completed && plat::childAlive(pid)) plat::killChild(pid);
+            out = slurp(log, 16384);
+        } else out = "error=" + err;
+    }
     std::lock_guard<std::mutex> l(g.m);
-    step2PreviewResult(g.s2, out, out.compare(0, 4, "ack=") == 0);
+    step2PreviewResult(g.s2, out, completed);
     g.s2Sig = conf;
     g.previewRunning = 0;
 }
@@ -840,7 +861,7 @@ std::string currentUrl() { std::lock_guard<std::mutex> l(g.m); return g.url; }
 
 // The sentence above the big button: what pressing it will do
 std::string easyText(const ShareSettings& S, const RigCaps& rig, const Plan& plan) {
-    const char* via = S.link == "auto" ? tr("with a public link (no router settings needed)") : S.link == "relay" ? tr("through the OnAir SDR relay (no router settings needed)") : S.link == "tunnel" ? tr("through a Cloudflare tunnel") : S.link == "own" ? tr("at your own address") : tr("on this network only");
+    const char* via = S.link == "relay" ? tr("through the OnAir SDR relay (no router settings needed)") : S.link == "tunnel" ? tr("through a Cloudflare tunnel") : S.link == "own" ? tr("at your own address") : tr("on this network only");
     const char* who = S.inviteOnly ? tr("invite links only") : !S.accessPassword ? tr("open to anyone with the link") : tr("with a password");
     char b[700];
     snprintf(b, sizeof b, tr("Will share: %s, %s MHz, up to %d listeners, %s, %s."), rig.name.empty() ? tr("no radio found") : rig.name.c_str(), rangeSpecMHz(plan.loHz, plan.hiHz).c_str(), S.maxUsers, via, who);
@@ -878,10 +899,10 @@ void startSharing(App& a, ShareSettings& S, const RigCaps& rig, const Plan& plan
     const ShareSettings Sc = S;
     const RigCaps rc = rig;
     const Plan pl = plan;
-    if (g.demo) { g.phase = Phase::Sharing; g.url = "https://quiet-river-lamp-7.trycloudflare.com"; return; }
+    if (g.demo) { g.phase = Phase::Sharing; g.url = "https://x7k2m9qa4c.relay.on-air.dev/"; return; }
     const bool sameRadio = a.engine.running() && a.devIdx >= 0 && a.devIdx < (int)a.devices.size() && (rc.test ? a.devices[(size_t)a.devIdx].kind == dect2::DeviceInfo::Synthetic : a.devices[(size_t)a.devIdx].name == rc.name);
     if (sameRadio) a.engine.stop();   // one radio, one user: only when OnAir's own receiver is on this very radio
-    if (S.link == "tunnel" && findHelper().empty()) g.phase = Phase::NeedHelper;   // automatic and the relay ask for the helper only when the relay does not answer
+    if (S.link == "tunnel" && findHelper().empty()) g.phase = Phase::NeedHelper;
     else spawnJob([Sc, rc, pl] { shareWorker(Sc, rc, pl); });
 }
 
@@ -919,8 +940,8 @@ void tabRadio(App& a, const std::vector<RigCaps>& rigs, const RigCaps& rig, cons
     ImGui::SeparatorText(tr("Frequency range"));
     ImGui::TextUnformatted(tr("Quick choice"));
     ImGui::SetNextItemWidth(300 * gUi);
-    if (ImGui::BeginCombo("##wsPreset", S.wholeSpan ? tr("Whole span of the radio (default)") : tr("Custom or a quick choice ..."))) {
-        if (ImGui::Selectable(tr("Whole span of the radio (default)"), S.wholeSpan)) { S.wholeSpan = true; S.rateAuto = true; if (rig.maxHz > 0 && (S.centreMHz * 1e6 < rig.minHz || S.centreMHz * 1e6 > rig.maxHz)) S.centreMHz = defaultCentreMHz(rig); markDirty(); }
+    if (ImGui::BeginCombo("##wsPreset", S.wholeSpan ? tr("Maximum instant bandwidth around the centre") : tr("Custom or a quick choice ..."))) {
+        if (ImGui::Selectable(tr("Maximum instant bandwidth around the centre"), S.wholeSpan)) { S.wholeSpan = true; S.rateAuto = true; if (rig.maxHz > 0 && (S.centreMHz * 1e6 < rig.minHz || S.centreMHz * 1e6 > rig.maxHz)) S.centreMHz = defaultCentreMHz(rig); markDirty(); }
         for (const auto& p : rangePresets()) if (ImGui::Selectable(tr(p.label), false)) { applyPreset(S, p); markDirty(); }
         ImGui::EndCombo();
     }
@@ -931,10 +952,15 @@ void tabRadio(App& a, const std::vector<RigCaps>& rigs, const RigCaps& rig, cons
         ImGui::SameLine(); ImGui::TextUnformatted(tr("Span (MHz)")); ImGui::SameLine();
         dblField("##wsSpan", S.spanMHz, 0.5, "%.3f");
     }
-    if (ImGui::Checkbox(tr("Whole span of the radio"), &S.wholeSpan)) markDirty();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Use everything the radio can see at once around the centre frequency (its full sample rate)."));
+    if (ImGui::Checkbox(tr("Maximum instant bandwidth"), &S.wholeSpan)) markDirty();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Share one continuous frequency window around the centre. Bands outside this window require a different centre frequency."));
     if (ImGui::TreeNode(trw("Advanced: sample rate and gain"))) {
-        if (ImGui::Checkbox(tr("Choose the sample rate myself"), &S.rateAuto)) { S.rateAuto = !S.rateAuto; markDirty(); }
+        bool manualRate = !S.rateAuto;
+        if (ImGui::Checkbox(tr("Choose the sample rate myself"), &manualRate)) {
+            S.rateAuto = !manualRate;
+            if (manualRate && S.rateMsps <= 0) S.rateMsps = plan.rateHz / 1e6;
+            markDirty();
+        }
         if (!S.rateAuto) { ImGui::SameLine(); double r = S.rateMsps > 0 ? S.rateMsps : plan.rateHz / 1e6; ImGui::SetNextItemWidth(100 * gUi); if (ImGui::InputDouble("Msps##wsRate", &r, 0.5, 2, "%.3f") && r > 0) { S.rateMsps = r; markDirty(); } }
         if (ImGui::Checkbox(tr("Set the gain myself"), &S.gainManual)) markDirty();
         if (S.gainManual) { ImGui::SameLine(); ImGui::SetNextItemWidth(120 * gUi); float gdb = (float)S.gainDb; if (ImGui::SliderFloat("dB##wsGain", &gdb, 0, 80, "%.0f")) { S.gainDb = gdb; markDirty(); } }
@@ -1088,16 +1114,14 @@ void tabAccess(App& a, const Plan& plan, bool running) {
     textField(tr("Antenna (shown to listeners, optional)"), "##wsAntenna", S.antenna, 60, 260);
     if (ImGui::TreeNode(trw("Advanced: how listeners reach you"))) {
         if (running) ImGui::BeginDisabled();
-        int mode = S.link == "own" ? 2 : S.link == "lan" ? 3 : S.link == "tunnel" ? 1 : S.link == "relay" ? 4 : 0;
-        if (ImGui::RadioButton(tr("Automatic (recommended: the OnAir SDR relay when it answers, otherwise a free Cloudflare tunnel)"), mode == 0)) { S.link = "auto"; markDirty(); }
-        if (ImGui::RadioButton(tr("OnAir SDR relay only (a stable link, no open ports)"), mode == 4)) { S.link = "relay"; markDirty(); }
-        if (ImGui::RadioButton(tr("Free Cloudflare tunnel (needs a small helper program, downloaded once)"), mode == 1)) { S.link = "tunnel"; markDirty(); }
-        if (ImGui::RadioButton(tr("My own https address (a reverse proxy on this computer, for example Caddy or nginx)"), mode == 2)) { S.link = "own"; markDirty(); }
+        if (ImGui::RadioButton(tr("OnAir SDR relay only (a stable link, no open ports)"), S.link == "relay")) { S.link = "relay"; markDirty(); }
+        if (ImGui::RadioButton(tr("Free Cloudflare tunnel (needs a small helper program, downloaded once)"), S.link == "tunnel")) { S.link = "tunnel"; markDirty(); }
+        if (ImGui::RadioButton(tr("My own https address (a reverse proxy on this computer, for example Caddy or nginx)"), S.link == "own")) { S.link = "own"; markDirty(); }
         if (S.link == "own") {
             textField(nullptr, "##wsOwn", S.ownUrl, 190, 340, "https://radio.example.com");
             if (ImGui::Checkbox(tr("Direct port: listen on every network interface (for port forwarding, use TLS)"), &S.bindAll)) markDirty();
         }
-        if (ImGui::RadioButton(tr("Only my network (a phone on the same Wi-Fi)"), mode == 3)) { S.link = "lan"; markDirty(); }
+        if (ImGui::RadioButton(tr("Only my network (a phone on the same Wi-Fi)"), S.link == "lan")) { S.link = "lan"; markDirty(); }
         if (running) ImGui::EndDisabled();
         ImGui::TextDisabled("%s", tr("Behind a router that blocks incoming connections (most home and mobile networks), use the relay or the tunnel: neither needs an open port."));
         ImGui::TreePop();
@@ -1127,6 +1151,10 @@ void tabAccess(App& a, const Plan& plan, bool running) {
 // The public listing: preview, one confirmation, status, remove. Under the link while sharing.
 void listingControls(ShareSettings& S, const Plan& plan, const std::string& url, bool sharing) {
     struct IdG { explicit IdG(const char* s) { ImGui::PushID(s); } ~IdG() { ImGui::PopID(); } } idg("wsListing");
+    if (!listingAvailable(S, url)) {
+        ImGui::TextDisabled("%s", tr("A public HTTPS link is required for the directory."));
+        return;
+    }
     std::string why;
     const bool valid = settingsValid(S, why);
     if (!valid && sharing) wrapped(warnCol(), why);
@@ -1139,8 +1167,7 @@ void listingControls(ShareSettings& S, const Plan& plan, const std::string& url,
     if (!sharing || !valid || previewing) ImGui::BeginDisabled();
     if (s2.s == Step2::Off || s2.s == Step2::PreviewFailed || s2.s == Step2::ListFailed || stale) {
         if (ImGui::Button(stale ? tr("Update the listing") : tr("List on web.on-air.dev"))) {
-            S.listPublic = true; markDirty();
-            { std::lock_guard<std::mutex> l(g.m); g.s2 = Step2State{}; g.s2.s = Step2::Previewing; g.autoListPending = true; }
+            { std::lock_guard<std::mutex> l(g.m); g.s2 = Step2State{}; g.s2.s = Step2::Previewing; g.autoListPending = false; }
             const ShareSettings Sc = S;
             if (!g.demo) spawnJob([Sc, plan, url] { previewWorker(Sc, plan, url); });
         }
@@ -1259,17 +1286,21 @@ void statusBlock(App& a, const std::vector<RigCaps>& rigs, const RigCaps& rig, c
     }
     // sharing
     RelayView rv;
-    bool fallback;
     std::vector<UserRow> users;
     std::vector<BanRow> bans;
     std::string inviteText, inviteNote;
-    { std::lock_guard<std::mutex> l(g.m); rv = g.relay; fallback = g.relayFallback; users = g.users; bans = g.bans; inviteText = g.inviteLinkText; inviteNote = g.inviteNote; }
+    { std::lock_guard<std::mutex> l(g.m); rv = g.relay; users = g.users; bans = g.bans; inviteText = g.inviteLinkText; inviteNote = g.inviteNote; }
     ImGui::TextColored(okCol(), "%s", tr("Sharing on the web"));
     ImGui::SameLine();
     if (ImGui::Button(tr("Stop sharing"))) { g.phase = Phase::Stopping; if (!g.demo) spawnJob([] { stopWorker(); }); else { g.phase = Phase::Idle; g.url.clear(); } }
     ImGui::Text("%s", url.c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Copy link"))) ImGui::SetClipboardText(url.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Open operator controls"))) {
+        const std::string scheme = S.tlsCert.empty() ? "http://" : "https://";
+        dect2::openUrl(scheme + "127.0.0.1:" + std::to_string(g.port) + "/app/");
+    }
     static bool showQr = true;
     ImGui::SameLine();
     ImGui::Checkbox(tr("QR code"), &showQr);
@@ -1296,7 +1327,6 @@ void statusBlock(App& a, const std::vector<RigCaps>& rigs, const RigCaps& rig, c
         else if (rv.state == "failed") ImGui::TextColored(col, tr("The OnAir SDR relay refuses or cannot be reached: %s"), rv.message.c_str());
         if (!rv.advice.empty() && rv.state != "online") { ImGui::Indent(12 * gUi); ImGui::TextWrapped("%s %s", tr("What to do:"), rv.advice.c_str()); ImGui::Unindent(12 * gUi); }
     }
-    if (fallback) ImGui::TextDisabled("%s", tr("This is a temporary Cloudflare link (it changes when you share again). OnAir SDR switches to the OnAir SDR relay by itself when it answers."));
     if (pub == 1) ImGui::TextColored(okCol(), "%s", tr("The public address answers."));
     else if (pub == 0) { wrapped(warnCol(), publicNote.empty() ? tr("The public address does not answer.") : publicNote); }
     else if (!publicNote.empty()) ImGui::TextDisabled("%s", publicNote.c_str());
@@ -1381,24 +1411,17 @@ void tickState(const std::vector<RigCaps>& rigs, const RigCaps& rig, const Plan&
         { std::lock_guard<std::mutex> l(g.jm); inJob = g.jobs.size() > 3; }
         if (!inJob) {
             const std::string url = currentUrl();
-            const bool pub = g.S.link != "lan" && now - g.publicAt > 30.0;
+            // Relay health comes from the existing connection. Keep the public
+            // HTTP check on startup and behind Test connection for relay shares.
+            const bool pub = g.S.link != "lan" && g.S.link != "relay" && now - g.publicAt > 30.0;
             if (pub) g.publicAt = now;
             spawnJob([url, pub] { statsWorker(url, pub); });
         }
-        // the relay's own status file (small): health line, and the switch from the tunnel to the relay when the relay answers after all
+        // The relay writes its connection status to this file.
         RelayView rv;
         if (parseRelayStatus(slurp(dir() / "web_relay_status.json", 4096), rv)) {
             std::lock_guard<std::mutex> l(g.m);
             g.relay = rv;
-            if (g.relayFallback && rv.state == "online" && !rv.url.empty()) {
-                g.url = rv.url;
-                g.relayFallback = false;
-                g.applyNote = tr("The link now goes through the OnAir SDR relay. The earlier Cloudflare address no longer works.");
-                if (listsOnShare(g.S)) g.autoListStart = true;   // the listing follows: the relay address stays the same on every share
-                g.publicState = -1;
-                const long tp = g.tunnelPid.exchange(0);
-                if (tp > 0) plat::stopChild(tp);
-            }
         }
         if (g.tunnelPid && !plat::childAlive(g.tunnelPid) && !g.shareRunning) {
             Step2 st2;
@@ -1427,8 +1450,8 @@ void tickState(const std::vector<RigCaps>& rigs, const RigCaps& rig, const Plan&
     // autostart: list it again once the link exists
     if (g.autoListStart && g.phase == Phase::Sharing) {
         const std::string u = currentUrl();
-        if (!u.empty()) {
-            g.autoListStart = false;
+        g.autoListStart = false;
+        if (listingAvailable(g.S, u)) {
             const ShareSettings Sc = g.S; const Plan pl = plan;
             { std::lock_guard<std::mutex> l(g.m); g.s2 = Step2State{}; g.s2.s = Step2::Previewing; g.autoListPending = true; }
             spawnJob([Sc, pl, u] { previewWorker(Sc, pl, u); });
@@ -1501,7 +1524,7 @@ void drawPopups(App& a) {
             ImGui::CloseCurrentPopup();
             const std::vector<RigCaps> rigs = shareableRigs(a.devices);
             const RigCaps rc = currentRig(rigs, g.S);
-            const ShareSettings Sc = g.S; const Plan pl = resolvePlan(g.S, rc);
+            const ShareSettings Sc = g.S; const Plan pl = sharePlan(a, g.S, rc);
             spawnJob([Sc, rc, pl] { downloadWorker(Sc, rc, pl); });
             g.phase = Phase::Downloading;
         }
@@ -1517,7 +1540,7 @@ void drawPopups(App& a) {
     if (g.S.rig.empty() && !rigs.empty()) g.S.rig = rigs.front().name;
     const RigCaps rig = currentRig(rigs, g.S);
     if (g.S.link != "own" && g.S.centreMHz <= 0) g.S.centreMHz = defaultCentreMHz(rig);
-    const Plan plan = resolvePlan(g.S, rig);
+    const Plan plan = sharePlan(a, g.S, rig);
     if (g.S.autostart && !g.autostartTried && !g.demo && !rigs.empty()) {
         g.autostartTried = true;
         std::string why;

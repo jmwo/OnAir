@@ -153,7 +153,13 @@
       const centreHz = this.tuneHz + (this.pass.low + this.pass.high) / 2;
       return L.bandwidthFromEdge(mode, edgeHz, centreHz);
     }
-    setCapture(centreHz, rateHz) { this.capCentre = centreHz; this.capRate = rateHz; }
+    setCapture(centreHz, rateHz) {
+      if (!(rateHz > 0)) return;
+      const moved = this.capRate > 0 && Math.abs(centreHz - this.capCentre) >= Math.min(rateHz, this.capRate) / 2;
+      this.capCentre = centreHz;
+      this.capRate = rateHz;
+      if (moved) { this.clear(); this.setZoom(1, 0); }
+    }
     // dir +1 in, -1 out, 0 back to the whole capture; pointerHz / x: keep that frequency under the pointer
     zoomBy(dir, pointerHz, x) {
       const z = dir === 0 ? 1 : L.zoomStep(this.zoom, dir);

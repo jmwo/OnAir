@@ -99,6 +99,7 @@ RigCaps capsFromDevice(const dect2::DeviceInfo& d) {
     RigCaps c;
     c.name = d.name;
     c.board = d.board;
+    c.networkDefinition = d.networkDefinition;
     c.minHz = d.minFreqHz; c.maxHz = d.maxFreqHz;
     c.minRate = d.minRateHz; c.maxRate = d.maxRateHz; c.steadyRate = d.steadyRateHz;
     c.network = d.isNetwork();
@@ -177,7 +178,7 @@ bool settingsValid(const ShareSettings& s, std::string& why) {
     if (!cleanText(s.antenna, 60)) { why = "The antenna description is too long (60 characters at most) or has line breaks."; return false; }
     if (s.port != 0 && (s.port < 1024 || s.port > 65535)) { why = "The port must be 0 (automatic) or between 1024 and 65535."; return false; }
     if (s.tlsCert.empty() != s.tlsKey.empty()) { why = "A certificate needs both files: the certificate and its key (or leave both empty)."; return false; }
-    if (s.link == "relay" || s.link == "auto") {
+    if (s.link == "relay") {
         onair_web::RelayUrl u; std::string e;
         if (!onair_web::relayParseUrl(s.relayUrl, u, e)) { why = "The relay address: " + e; return false; }
     }
@@ -248,7 +249,7 @@ ShareSettings settingsFromText(const std::string& text) {
         else if (k == "password") { if (!v.empty()) { s.passwordHash = onair_web::hashPassword(v); s.accessPassword = true; } }   // settings from before 3.7: the plain text is not kept
         else if (k == "password_hash") s.passwordHash = v;
         else if (k == "access_password") s.accessPassword = flag(v, false);
-        else if (k == "link") s.link = (v == "own" || v == "lan" || v == "tunnel" || v == "relay") ? v : "auto";
+        else if (k == "link") s.link = (v == "own" || v == "lan" || v == "tunnel") ? v : "relay";
         else if (k == "control") s.control = (v == "members" || v == "slot" || v == "nobody") ? v : "everyone";
         else if (k == "control_slot_min") s.controlSlotMin = std::clamp(atoi(v.c_str()), 1, 1440);
         else if (k == "audio_rate") s.audioRate = std::clamp(atoi(v.c_str()), 0, 96000);
@@ -296,13 +297,20 @@ double defaultCentreMHz(const RigCaps& c) {
 Plan resolvePlan(const ShareSettings& s, const RigCaps& rig) {
     Plan p;
     p.device = rig.test ? "test" : rig.name;
+    p.networkDefinition = rig.networkDefinition;
     p.centreHz = s.centreMHz * 1e6;
-    double maxRate = rig.steadyRate > 0 && (rig.maxRate <= 0 || rig.steadyRate < rig.maxRate) ? rig.steadyRate : rig.maxRate;
+    const double maxRate = rig.steadyRate > 0 && (rig.maxRate <= 0 || rig.steadyRate < rig.maxRate) ? rig.steadyRate : rig.maxRate;
+    const bool sdrconnectBroadcast = rig.board == "nrspst" && p.centreHz >= 87.5e6 && p.centreHz <= 108e6;
     if (!s.rateAuto) p.rateHz = s.rateMsps * 1e6;
+    else if (sdrconnectBroadcast) p.rateHz = maxRate > 0 ? std::min(10e6, maxRate) : 10e6;
     else if (s.wholeSpan) p.rateHz = maxRate > 0 ? maxRate : 2.4e6;
-    else p.rateHz = std::ceil(s.spanMHz * 1e6 / 0.96 / 1e4) * 1e4;   // the listeners' usable part is 96 % of the capture
-    p.loHz = std::max(0.0, p.centreHz - p.rateHz * 0.48);
-    p.hiHz = p.centreHz + p.rateHz * 0.48;
+    else p.rateHz = std::ceil(s.spanMHz * 1e6 / 0.96 / 1e4) * 1e4;
+    // The usable capture is 96% of the IQ bandwidth. A custom listener
+    // window can be narrower even when SDRconnect captures at its FM rate.
+    const double captureHalfHz = p.rateHz * 0.48;
+    const double halfHz = sdrconnectBroadcast && !s.wholeSpan && s.limitToRange ? std::min(captureHalfHz, s.spanMHz * 0.5e6) : captureHalfHz;
+    p.loHz = std::max(0.0, p.centreHz - halfHz);
+    p.hiHz = p.centreHz + halfHz;
     if (!rig.test && rig.maxHz > 0 && (p.centreHz < rig.minHz || p.centreHz > rig.maxHz))
         p.warning = "The centre is outside what this radio is specified for (" + mhz(rig.minHz) + " - " + mhz(rig.maxHz) + "). OnAir SDR will still try; nothing is limited.";
     else if (!rig.test && rig.maxRate > 0 && p.rateHz > rig.maxRate * 1.0001)
@@ -365,22 +373,18 @@ void setGroup(ShareSettings& s, const std::string& group, bool on) {
 // ---------------------------------------------------------------- server settings
 bool listsOnShare(const ShareSettings& s) { return s.listPublic && s.link != "lan"; }
 
-std::string relayStatusUrl(const std::string& relayUrl) {
-    std::string u = relayUrl;
-    if (u.compare(0, 6, "wss://") == 0) u = "https://" + u.substr(6);
-    else if (u.compare(0, 5, "ws://") == 0) u = "http://" + u.substr(5);
-    else return "";
-    const size_t path = u.find('/', u.find("://") + 3);
-    const std::string origin = path == std::string::npos ? u : u.substr(0, path);
-    return origin + "/relay/v1/status";
+bool listingAvailable(const ShareSettings& s, const std::string& url) {
+    std::string normalized, error;
+    return s.link != "lan" && url.compare(0, 8, "https://") == 0 &&
+           onair_web::dirNormalizeUrl(url, normalized, error);
 }
 
 std::string buildServerConf(const ShareSettings& s, const Plan& plan, int port, int apiPort, const std::string& publicUrl, const std::string& adminToken) {
     std::ostringstream c;
     c << "# written by OnAir SDR (Server > Share on web); changes made here are overwritten\n"
       << "web=1\nweb_port=" << port << "\nweb_bind=" << (s.link == "lan" || (s.link == "own" && s.bindAll) ? "0.0.0.0" : "127.0.0.1") << "\nweb_name=" << s.name << "\n"
-      << "port=" << apiPort << "\nlan=0\nweb_trust_proxy=" << (s.link == "lan" || s.link == "relay" || s.link == "tunnel" || s.link == "own" || s.link == "auto" ? 1 : 0) << "\n";
-    if (s.link == "relay" || s.link == "auto") c << "web_relay=1\nweb_relay_url=" << s.relayUrl << "\n";
+      << "port=" << apiPort << "\nlan=0\nweb_trust_proxy=" << (s.link == "lan" || s.link == "relay" || s.link == "tunnel" || s.link == "own" ? 1 : 0) << "\n";
+    if (s.link == "relay") c << "web_relay=1\nweb_relay_url=" << s.relayUrl << "\n";
     if (s.link != "lan") {
         // listeners from the internet: "/" is the listener page (each tunes their own channel inside the capture; the radio's centre, gain and mode stay
         // the owner's), and the browser app at /app/ only watches, with no password wall
@@ -396,7 +400,12 @@ std::string buildServerConf(const ShareSettings& s, const Plan& plan, int port, 
     if (s.maxFps > 0) c << "web_max_fps=" << std::clamp(s.maxFps, 1, 30) << "\n";   // the tunnel program is on this computer and ends TLS: without this the browser's Origin (https://...) is refused and every listener looks like 127.0.0.1
     if (!publicUrl.empty()) c << "web_public_url=" << publicUrl << "\n";
     if (!adminToken.empty()) c << "web_admin_token=" << adminToken << "\n";
-    c << "device=" << plan.device << "\nmode=fm\nfreq_mhz=" << num(plan.centreHz / 1e6) << "\nrate_msps=" << num(plan.rateHz / 1e6) << "\nautostart=1\n";
+    if (!plan.networkDefinition.empty()) c << "net_radio=" << plan.networkDefinition << "\n";
+    c << "device=" << plan.device << "\ndevice_exact=1\nmode=fm\nfreq_mhz=" << num(plan.centreHz / 1e6) << "\nrate_msps=" << num(plan.rateHz / 1e6) << "\nautostart=1\n";
+    for (const auto& [key, value] : plan.radioSettings) {
+        if (!key.empty() && key.find('=') == std::string::npos && cleanText(key, 128) && cleanText(value, 4096))
+            c << "radio_option=" << key << "=" << value << "\n";
+    }
     if (s.gainManual) c << "gain_db=" << num(s.gainDb) << "\n";
     c << "web_max_users=" << std::clamp(s.maxUsers, 1, 1000) << "\n";
     if (s.userKbps > 0) c << "web_user_kbps=" << std::max(32, s.userKbps) << "\n";
@@ -424,8 +433,8 @@ std::string buildServerConf(const ShareSettings& s, const Plan& plan, int port, 
     }
     c << "web_decoders_off=" << off << "\n";
     if (s.legalAck) c << "web_legal_ack=" << onair_web::kLegalNoticeVersion << "\nweb_decoders_on=" << on << "\n";
-    // the shared span is always the listeners' range on the internet (a visitor may not tune outside it); on a LAN link the owner decides
-    if (s.allowRanges.empty() && (s.limitToRange || s.link != "lan")) c << "web_allow_range=" << rangeSpecMHz(plan.loHz, plan.hiHz) << "MHz\n";
+    // The capture itself moves with the owner. Add a fixed restriction only when requested.
+    if (s.allowRanges.empty() && s.limitToRange) c << "web_allow_range=" << rangeSpecMHz(plan.loHz, plan.hiHz) << "MHz\n";
     return c.str();
 }
 
@@ -433,7 +442,7 @@ std::string buildDirectoryConf(const ShareSettings& s, const Plan& plan, int por
     std::ostringstream c;
     c << "# written by OnAir SDR (the listing program)\nweb=1\nweb_port=" << port << "\nweb_name=" << s.name << "\nweb_max_users=" << std::clamp(s.maxUsers, 1, 1000) << "\n"
       << "web_public_url=" << publicUrl << "\nweb_directory=1\nweb_directory_url=" << s.dirUrl << "\nweb_directory_key=" << keyFile << "\n"
-      << "web_directory_loc=" << s.loc << "\nweb_directory_loc_decimals=" << s.locDecimals << "\nweb_directory_freq=" << coverageText(plan) << "\n"
+      << "web_directory_loc=" << s.loc << "\nweb_directory_loc_decimals=" << s.locDecimals << "\nweb_directory_freq=" << (s.limitToRange && s.allowRanges.empty() ? coverageText(plan) : "") << "\n"
       << "web_directory_radio=" << (s.radioLabel.empty() ? plan.device : s.radioLabel) << "\nweb_directory_contact=" << s.contact << "\nweb_directory_desc=" << s.desc << "\n"
       << "web_directory_reach=" << (s.reach ? 1 : 0) << "\nweb_directory_ack=" << ack << "\n";
     return c.str();
@@ -453,19 +462,27 @@ const char* step2Name(Step2 s) {
     return "";
 }
 
-void step2PreviewResult(Step2State& st, const std::string& out, bool exitedOk) {
+void step2PreviewResult(Step2State& st, const std::string& out, bool completed) {
     st.problem = Problem{};
-    if (exitedOk && out.compare(0, 4, "ack=") == 0) {
-        const size_t nl = out.find('\n');
-        st.ack = out.substr(4, nl == std::string::npos ? std::string::npos : nl - 4);
-        const size_t sep = out.find("\n---\n");
-        st.preview = sep == std::string::npos ? std::string() : out.substr(sep + 5);
-        if (!st.ack.empty() && !st.preview.empty()) { st.s = Step2::PreviewReady; return; }
+    st.ack.clear();
+    st.preview.clear();
+    std::istringstream lines(out);
+    std::string line, error;
+    while (std::getline(lines, line)) {
+        const std::string record = trimS(line);
+        if (completed && record.compare(0, 4, "ack=") == 0) {
+            if (std::getline(lines, line) && trimS(line) == "---") {
+                st.ack = record.substr(4);
+                st.preview.assign(std::istreambuf_iterator<char>(lines), {});
+                if (!st.ack.empty() && !st.preview.empty()) { st.s = Step2::PreviewReady; return; }
+            }
+            break;
+        }
+        if (record.compare(0, 6, "error=") == 0) error = record.substr(6);
     }
     st.s = Step2::PreviewFailed;
     st.problem.code = "preview";
-    const size_t e = out.find("error=");
-    st.problem.message = e != std::string::npos ? "The listing cannot be made: " + trimS(out.substr(e + 6)) : "The preview could not be made (the server program did not answer).";
+    st.problem.message = error.empty() ? "The preview could not be made (the server program did not answer)." : "The listing cannot be made: " + error;
     st.problem.advice = "Check the name, location and the public address. The location is 'latitude,longitude' (for example 54.69,25.28) or a locator such as KO24; you can also leave it empty.";
 }
 
@@ -625,7 +642,7 @@ bool parseInviteToken(const std::string& json, std::string& token) {
 std::string easySummary(const ShareSettings& s, const RigCaps& rig, const Plan& plan) {
     std::ostringstream o;
     o << (rig.name.empty() ? std::string("no radio found") : rig.name) << ", " << rangeSpecMHz(plan.loHz, plan.hiHz) << " MHz, up to " << s.maxUsers << " listeners, ";
-    o << (s.link == "auto" ? "with a public link" : s.link == "relay" ? "through the OnAir SDR relay" : s.link == "tunnel" ? "through a Cloudflare tunnel" : s.link == "own" ? "at your own address" : "on this network only") << ", ";
+    o << (s.link == "relay" ? "through the OnAir SDR relay" : s.link == "tunnel" ? "through a Cloudflare tunnel" : s.link == "own" ? "at your own address" : "on this network only") << ", ";
     o << (s.inviteOnly ? "invite links only" : !s.accessPassword ? "open to anyone with the link" : "with a password");
     if (s.audioOnly) o << ", audio only";
     return o.str();

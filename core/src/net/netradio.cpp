@@ -292,6 +292,7 @@ std::vector<DeviceInfo> netRadioDevices(const std::vector<NetRadio>& v) {
     std::vector<DeviceInfo> out;
     for (const auto& r : v) {
         if (cleanHost(r.host).empty()) continue;
+        const size_t first = out.size();
         switch (r.type) {
         case NetRadio::Pluto: out.push_back(native::plutoDevice(plutoUri(r))); break;
         case NetRadio::RtlTcp: out.push_back(native::rtlTcpDevice(cleanHost(r.host), netRadioPort(r))); break;
@@ -336,6 +337,10 @@ std::vector<DeviceInfo> netRadioDevices(const std::vector<NetRadio>& v) {
         }
 #endif
             break;
+        }
+        if (out.size() > first) {
+            const std::string definition = netRadiosToString({r});
+            for (size_t i = first; i < out.size(); ++i) out[i].networkDefinition = definition;
         }
     }
     return out;

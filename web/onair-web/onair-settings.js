@@ -16,11 +16,12 @@
   const SCHEMA = {
     // ---- receiver (this listener's virtual receiver) ----
     agc:        { group: "receiver", type: "enum", values: ["off", "slow", "fast"], def: "slow" },
-    gainDb:     { group: "receiver", type: "int", min: -20, max: 60, def: 30 },
+    gainDb:     { group: "receiver", type: "int", min: -20, max: 60, def: 0 },
     deemphUs:   { group: "receiver", type: "enum", values: [0, 50, 75], def: 50 },
     audioCodec: { group: "receiver", type: "enum", values: ["adpcm", "pcm16"], def: "adpcm" },
     audioRate:  { group: "receiver", type: "enum", values: [0, 8000, 12000, 16000, 24000, 48000], def: 0 },   // 0 = automatic per mode
     step:       { group: "receiver", type: "int", min: 1, max: 1000000, def: 5000 },
+    snapFm:     { group: "receiver", type: "bool", def: true },
     autoMode:   { group: "receiver", type: "bool", def: true },   // choosing a band or a bookmark also selects its mode
     // ---- display ----
     palette:    { group: "display", type: "enum", values: ["navy", "amber", "classic", "viridis", "grey", "turbo", "magma", "ice"], def: "navy" },

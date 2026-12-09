@@ -80,9 +80,9 @@
     </div>
     <div class="grow"></div>
     <div class="adc">
-      <div class="adch"><span>Signal level</span><span id="sdb" class="mono">-- dBFS</span></div>
-      <div class="segbar" id="sbar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Signal level"><i id="sfill"></i><b id="speak"></b><u id="sqmark" hidden></u></div>
-      <div class="sread"><span id="stext" class="mono">S0</span><span class="sticks" aria-hidden="true"><span>1</span><span>3</span><span>5</span><span>7</span><span>9</span><span>+20</span><span>+40</span><span>+60</span></span></div>
+      <div class="adch"><span id="signalLabel" data-i18n="meter.signal">Signal level</span><span id="sdb" class="mono">-- dBFS</span></div>
+      <div class="segbar" id="sbar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Signal level" data-i18n-aria="meter.signal"><i id="sfill"></i><b id="speak"></b><u id="sqmark" hidden></u></div>
+      <div class="sread"><span class="sticks" aria-hidden="true"><span>−120</span><span>−90</span><span>−60</span><span>−30</span><span>0</span></span></div>
     </div>
     <div class="volstrip">
       <button id="muteBtn" type="button" class="spk" aria-pressed="false" title="Mute (M)" aria-label="Mute"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z" fill="currentColor"/><path id="spkWave" d="M15 9a4 4 0 010 6M17.5 6.5a8 8 0 010 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
@@ -113,8 +113,8 @@
         <div class="cap" data-i18n="filter">Filter</div>
         <div class="btnrow" id="filterBtns"><button type="button" data-w="0.5" data-i18n="filter.narrow">Narrow</button><button type="button" data-w="1" data-i18n="filter.normal">Normal</button><button type="button" data-w="2" data-i18n="filter.wide">Wide</button></div>
         <div class="row2"><label for="agc" data-i18n="agc">AGC</label><select id="agc"><option value="off" data-i18n="agc.off">Off</option><option value="slow" data-i18n="agc.slow">Slow</option><option value="fast" data-i18n="agc.fast">Fast</option></select></div>
-        <label class="slider" id="gainRow"><span data-i18n="gain">Gain</span><output id="gainOut" class="mono">30 dB</output>
-          <input id="gain" type="range" min="-20" max="60" step="1" value="30" aria-label="Gain">
+        <label class="slider" id="gainRow"><span data-i18n="gain">Gain</span><output id="gainOut" class="mono">0 dB</output>
+          <input id="gain" type="range" min="-20" max="60" step="1" value="0" aria-label="Audio gain" data-i18n-aria="gain">
         </label>
         <div class="row2" id="deRow"><label for="deemph" data-i18n="deemph">De-emphasis</label><select id="deemph"><option value="0" data-i18n="deemph.off">Off</option><option value="50">50 us</option><option value="75">75 us</option></select></div>
         <label class="chk"><input type="checkbox" id="muteChk"><span data-i18n="muteAudio">Mute audio</span></label>
@@ -137,6 +137,7 @@
 
   <section class="center" aria-label="Spectrum and waterfall">
     <div class="tabs plot-tabs" role="tablist"><span class="tab sel" role="tab" aria-selected="true" data-i18n="tab.overview">Overview</span><span id="viewText" class="mono dim"></span></div>
+    <input id="panSlider" class="pan-slider" type="range" min="0" max="1000" value="500" aria-label="Spectrum position" data-i18n-aria="spectrum.pan" disabled>
     <div id="rangeInfo" class="rangeinfo" role="note" hidden></div>
     <div class="plotbox">
       <div class="plots">
