@@ -56,9 +56,16 @@ To use a HackRF, RTL-SDR or Airspy, install the WinUSB driver once with [Zadig](
 
 **macOS app and disk image:** run `tools/package/make_dmg.sh`. It targets macOS 15.0 by default (override with `MACOSX_DEPLOYMENT_TARGET`); every bundled library must support that version, and packaging stops if any executable or library requires a newer macOS.
 
+For a local build, set `ONAIR_ALLOW_MISSING_RADIO_LIBS=1` to skip missing drivers for radios you do not use. If your Homebrew libraries require macOS 27.0 and your Mac runs 27.0 or later, set the bundle minimum separately to reuse your compiled OnAir objects. Run this from the project directory:
+
+```sh
+ONAIR_ALLOW_MISSING_RADIO_LIBS=1 ONAIR_MACOS_BUNDLE_MINIMUM=27.0 bash tools/package/make_dmg.sh
+```
+
 **Project layout**
 
-| Folder | Contents |
+| Folder 
+| Contents |
 |---|---|
 | `core/` | The receiver library: demodulators, error correction, transport stream, player, network tuner |
 | `app/` | The graphical application |

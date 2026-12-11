@@ -155,10 +155,11 @@
     }
     setCapture(centreHz, rateHz) {
       if (!(rateHz > 0)) return;
+      const rateChanged = this.capRate > 0 && Math.abs(rateHz - this.capRate) > 0.5;
       const moved = this.capRate > 0 && Math.abs(centreHz - this.capCentre) >= Math.min(rateHz, this.capRate) / 2;
       this.capCentre = centreHz;
       this.capRate = rateHz;
-      if (moved) { this.clear(); this.setZoom(1, 0); }
+      if (moved || rateChanged) { this.clear(); this.setZoom(1, 0); }
     }
     // dir +1 in, -1 out, 0 back to the whole capture; pointerHz / x: keep that frequency under the pointer
     zoomBy(dir, pointerHz, x) {

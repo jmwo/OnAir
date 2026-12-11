@@ -13,6 +13,7 @@
 // The per-user cost therefore does not grow with the capture's rate (one small inverse FFT a block), which is what lets one radio serve many
 // listeners. Nothing here can transmit or write files: it only reads samples.
 #pragma once
+#include "dect2/audio/audio_control.h"
 #include "web_proto.h"
 #include "dect2/common/ring.h"
 #include "dect2/dsp/exact_resampler.h"
@@ -103,6 +104,7 @@ class VirtualRx {
 public:
     bool configure(const SharedFft& f, const RxSettings& s, std::string& err);
     const RxSettings& settings() const { return s_; }
+    void setAudioControls(const RxSettings& s);
     void process(const float* re, const float* im, uint64_t blockNo, std::vector<float>& audio);   // appends audio (-1 .. 1) at audioRate
     float levelDb() const { return levelDb_; }   // channel power in the passband, dBFS
     bool squelched() const { return sqClosed_; }
@@ -126,6 +128,9 @@ private:
     int sqAbove_ = 0;
     // WFM: 240 kHz -> 48 kHz by 5 before the audio resampler
     std::vector<float> wfmTaps_, wfmHist_;
+    bool wfmFilter_ = false;
+    dect2::actl::BiquadCoef wfmIf_[2];
+    dect2::actl::BiquadState wfmIfRe_[2], wfmIfIm_[2];
     size_t wfmPhase_ = 0;
     dect2::ExactResampler audioRs_;
     std::vector<cf32> iq_, demod_, aout_;

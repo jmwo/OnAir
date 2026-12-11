@@ -425,6 +425,7 @@ int main(int argc, char** argv) {
         hub->policy().load(cfg);
         if (app) {   // visitors (public access) see a mode's results only when the hub's policy allows that kind (voice and pager modes need the legal notice)
             onair_web::WebHub* h = hub.get();
+            app->setMonitorHub(*h);
             app->setPublicModeAllowed([h](const std::string& id) { std::lock_guard<std::mutex> g(h->policyMutex()); return h->policy().decoderAllowed(id); });
         }
         { std::vector<std::string> rw; hub->ranges().load(cfg, &rw); webCfg.warnings.insert(webCfg.warnings.end(), rw.begin(), rw.end()); }

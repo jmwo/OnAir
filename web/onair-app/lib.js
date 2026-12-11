@@ -357,7 +357,12 @@
     if (action === "mode") return BAR_MODES.indexOf(value) >= 0 ? { type: "tune", mode: value } : null;
     if (action === "bandwidth") return isFinite(value) && value >= 50 && value <= 400000 ? { type: "bandwidth", hz: Math.round(value) } : null;
     if (action === "squelch") return isFinite(value) && value >= -150 && value <= 0 ? { type: "rx", squelch_db: value } : null;   // -150 (the bar's "off"): open
-    if (action === "agc") return { type: "rx", agc: value ? "slow" : "off" };
+    if (action === "agc") {
+      const mode = typeof value === "boolean" ? (value ? "slow" : "off") : value;
+      return ["off", "slow", "fast"].includes(mode) ? { type: "rx", agc: mode } : null;
+    }
+    if (action === "gain") return Number.isFinite(value) && value >= -20 && value <= 60 ? { type: "rx", gain_db: value } : null;
+    if (action === "deemph") return [0, 50, 75].includes(value) ? { type: "rx", deemph_us: value } : null;
     return null;
   }
   return { barMessage, BAR_MODES, bandwidthPresets, bandwidthFromEdge, passbandPx, autoRange, formatMhz, parseFreq, tuneStep, decodeSpectrum, decodeAudio, xToHz, hzToX, RowRing, rowToPixels, binLevels, colourTable, autoBins, modeSearch, buildPanel, tableColumns, humanize, formatValue, groupSettings, settingValue, permissions,

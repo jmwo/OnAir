@@ -277,6 +277,21 @@ GainSetting hackrfGain(const DeviceInfo& d, double db, bool amp) {
     return m.split(tot, amp, 40);
 }
 
+static const RadioSetting* antennaSetting(const DeviceInfo& device) {
+    for (const auto& setting : device.settings)
+        if (setting.key == "antenna" && setting.type == RadioSetting::Choice) return &setting;
+    return nullptr;
+}
+
+static bool hasAntenna(const RadioSetting* setting, const std::string& value) {
+    return setting && std::find(setting->values.begin(), setting->values.end(), value) != setting->values.end();
+}
+
+static bool hasBandAntennas(const DeviceInfo& device, const RadioSetting* setting) {
+    return (device.board == "nrspst" || device.board == "sdrplay") &&
+           hasAntenna(setting, "Antenna A") && hasAntenna(setting, "Antenna C");
+}
+
 TuneSettings ServerHost::buildTune(const DeviceInfo& d) const {
     const ModeEntry& m = modes_[(size_t)modeIdx_];
     TuneSettings t;
@@ -292,7 +307,7 @@ TuneSettings ServerHost::buildTune(const DeviceInfo& d) const {
     if (!m.sub.empty()) if (const SubMode* sm = subModeById(m.sub)) applySubModeSynth(t.synth, *sm);
     dect2::setWideSpanCapHz(captureBwMhz_ > 0 ? 1e12 : 0);   // a custom bandwidth lifts the default cap on whole-span decoding
     if (d.isRadio() || d.kind == DeviceInfo::Synthetic) rxApplyWidth(t, captureBwMhz_, mt ? mt->minSampleRate : 0);   // the custom capture bandwidth (same call as the app)
-    if (d.isRadio() && rateHz_ > 0) t.sampleRate = rateHz_;
+    if (d.isRadio() && rateHz_ > 0) { t.sampleRate = rateHz_; t.rateChosen = true; }
     else if (d.isRadio() && mt && mt->stdMode == 22 && captureBwMhz_ <= 0) {   // Mesh on an RTL-SDR: 1.024 Msps for the 250 kHz channel, as in the window (#386)
         if (const double r = meshRtlRateHz(d.board, 250e3); r > 0) { t.sampleRate = r; t.basebandFilterHz = 0.45 * r; }
     }
@@ -301,6 +316,12 @@ TuneSettings ServerHost::buildTune(const DeviceInfo& d) const {
             const size_t eq = option.find('=');
             if (eq != std::string::npos && eq > 0) t.radio[option.substr(0, eq)] = option.substr(eq + 1);
         }
+    }
+    if (const auto* setting = antennaSetting(d); setting && d.name == cfg_.get("operator_antenna_device")) {
+        const auto choice = cfg_.get("operator_antenna");
+        if (choice == "by-band" && hasBandAntennas(d, setting))
+            t.radio["antenna"] = freqHz_ < 30e6 ? "Antenna C" : "Antenna A";
+        else if (hasAntenna(setting, choice) && !choice.empty()) t.radio["antenna"] = choice;
     }
     if (d.kind == DeviceInfo::Audio) {   // the sound-card settings: the same keys and defaults as the app (audio_if.h)
         static const char* const keys[] = {"audio_iq", "audio_chan", "audio_rate", "audio_if_hz", "audio_invert", "audio_gain_db", "audio_dc"};
@@ -456,6 +477,7 @@ bool ServerHost::start(int dev, std::string& err) {
     std::lock_guard<std::mutex> lk(mu_);
     refreshDevices(false);
     if (dev >= (int)devices_.size()) { err = "no such device (see /api/v1/devices)"; return false; }
+    if (e_.running() && dev >= 0 && dev != devIdx_) stopLocked();
     if (dev >= 0) devIdx_ = dev;
     wantRun_ = true;
     const bool ok = startLocked(err);
@@ -486,36 +508,81 @@ bool ServerHost::setModeImpl(int family, const std::string& sub, std::string& er
     const bool was = e_.running();
     stopLocked();
     modeIdx_ = found;
-    if (!keepCentre) freqHz_ = modes_[(size_t)found].defMhz * 1e6;
+    if (!keepCentre) {
+        const auto& mode = modes_[found];
+        freqHz_ = mode.defMhz * 1e6;
+        if (devIdx_ >= 0 && devIdx_ < (int)devices_.size() && devices_[devIdx_].board == "nrspst") {
+            if (mode.id == "fm") rateHz_ = 10e6;
+            else if (const auto* tuning = modeTuning(mode.family)) rateHz_ = tuning->sampleRate;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> snap(snapMu_);
+        spec_.dbfs.clear();
+        specCentreHz_ = 0;
+        specRateHz_ = 0;
+    }
     saveState();
     if (was && wantRun_) { const bool ok = startLocked(err); err_ = ok ? std::string() : err; return ok; }   // the browser does not make the user stop first
     return true;
 }
 
 bool ServerHost::setFrequencyHz(double hz, std::string& err) {
-    std::lock_guard<std::mutex> lk(mu_);
     if (!std::isfinite(hz) || hz <= 0) { err = "the frequency must be above zero"; return false; }
-    if (hz == freqHz_) return true;
-    const double previous = freqHz_;
-    freqHz_ = hz;
-    if (!retuneLocked(err)) {
-        freqHz_ = previous;
-        tune_.centerHz = previous;
-        return false;
-    }
-    applyMonitor();
-    saveState();
-    return true;
+    return setRadioCapture(hz, -1, "", err);
 }
 
 bool ServerHost::setSampleRateHz(double hz, std::string& err) {
+    if (!std::isfinite(hz) || hz < 0) { err = "invalid sample rate"; return false; }
+    return setRadioCapture(0, hz, "", err);
+}
+
+bool ServerHost::setRadioCapture(double hz, double rate, const std::string& antenna, std::string& err) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (devIdx_ >= 0 && devIdx_ < (int)devices_.size() && !devices_[(size_t)devIdx_].isRadio()) { err = "this source runs at its own rate"; return false; }
-    rateHz_ = hz;
-    const bool was = e_.running();
-    stopLocked();
+    const DeviceInfo* device = devIdx_ >= 0 && devIdx_ < (int)devices_.size() ? &devices_[devIdx_] : nullptr;
+    if (rate >= 0 && (!device || !device->isRadio())) { err = "this source runs at its own rate"; return false; }
+    const auto* setting = device ? antennaSetting(*device) : nullptr;
+    if (!antenna.empty() && (!setting || (antenna != "default" && !hasAntenna(setting, antenna) &&
+        (antenna != "by-band" || !hasBandAntennas(*device, setting))))) {
+        err = "this antenna selection is unavailable for the radio"; return false;
+    }
+    const bool changeRate = rate >= 0 && rate != rateHz_;
+    if (!changeRate && (hz == 0 || hz == freqHz_) && antenna.empty()) return true;
+    const auto previousAntenna = cfg_.get("operator_antenna");
+    const auto previousDevice = cfg_.get("operator_antenna_device");
+    const double previousHz = freqHz_, previousRate = rateHz_;
+    const auto previousTune = tune_;
+    if (hz > 0) freqHz_ = hz;
+    if (rate >= 0) rateHz_ = rate;
+    if (!antenna.empty()) {
+        cfg_.set("operator_antenna", antenna);
+        cfg_.set("operator_antenna_device", device->name);
+    }
+    const bool running = e_.running();
+    bool ok = true;
+    if (running && changeRate) {
+        stopLocked();
+        ok = startLocked(err);
+    } else if (running) {
+        if (device && setting) tune_.radio = buildTune(*device).radio;
+        ok = retuneLocked(err);
+    }
+    if (!ok) {
+        freqHz_ = previousHz;
+        rateHz_ = previousRate;
+        tune_ = previousTune;
+        cfg_.set("operator_antenna", previousAntenna);
+        cfg_.set("operator_antenna_device", previousDevice);
+        if (running && !e_.running()) {
+            std::string recoveryError;
+            if (!startLocked(recoveryError)) err += "; previous settings could not be restored: " + recoveryError;
+        }
+        err_ = err;
+        return false;
+    }
+    err_.clear();
+    applyMonitor();
     saveState();
-    if (was && wantRun_) { const bool ok = startLocked(err); err_ = ok ? std::string() : err; return ok; }
     return true;
 }
 
@@ -552,11 +619,21 @@ std::string ServerHost::statusJson() {
     snprintf(b, sizeof b, ",\"frequencyHz\":%.0f,\"sampleRateHz\":%.0f,\"gainDb\":%s,\"gainMinDb\":%s,\"gainMaxDb\":%s,\"droppedSamples\":%llu,\"loadPct\":%.0f}",
              freqHz_, run ? e_.radioRate() : (rateHz_ > 0 ? rateHz_ : 0.0), jsonNum(gainDb_).c_str(), jsonNum(d && d->isGeneric() ? d->gainMinDb : 0).c_str(),
              jsonNum(d ? (d->isGeneric() ? d->gainMaxDb : d->kind == DeviceInfo::HackRF ? (cfg_.flag("amp", false) ? 116 : 102) : 0) : 0).c_str(), (unsigned long long)e_.droppedSamples(), (double)e_.sampleLoss().loadPct);
+    std::string radio = ",\"requestedRateHz\":" + jsonNum(rateHz_);
+    radio += std::string(",\"captureRateControl\":") + (d && d->isRadio() ? "true" : "false");
+    radio += std::string(",\"sdrplay\":") + (d && (d->board == "nrspst" || d->board == "sdrplay") ? "true" : "false");
+    if (const auto* setting = d ? antennaSetting(*d) : nullptr) {
+        radio += ",\"antennaChoices\":[\"default\"";
+        if (hasBandAntennas(*d, setting)) radio += ",\"by-band\"";
+        for (const auto& choice : setting->values) if (!choice.empty()) radio += ",\"" + jsonEscape(choice) + "\"";
+        radio += "],\"antennaChoice\":\"" + jsonEscape(d->name == cfg_.get("operator_antenna_device") ? cfg_.get("operator_antenna", "default") : "default") + "\"";
+    }
+    radio += ",\"radioNote\":\"" + jsonEscape(e_.sourceNote()) + "\"";
     std::string meshJ;   // Mesh (LoRa): frames saved by undoing sample jumps since the program started (RxFrame::jumpsFixed)
     if (m.family == 22) meshJ = ",\"meshJumpFrames\":" + std::to_string((unsigned long long)e_.mesh().framesWithJumpsFixed());
     return std::string("{\"running\":") + (run ? "true" : "false") + ",\"wanted\":" + (wantRun_ ? "true" : "false") + ",\"deviceIndex\":" + std::to_string(devIdx_) + ",\"device\":\"" +
            jsonEscape(d ? d->name : "") + "\",\"deviceKind\":\"" + (d ? kindName(d->kind) : "unknown") + "\",\"family\":" + std::to_string(m.family) + ",\"mode\":\"" + jsonEscape(m.name) +
-           "\",\"modeId\":\"" + jsonEscape(m.id) + "\",\"sub\":" + (m.sub.empty() ? "null" : "\"" + jsonEscape(m.sub) + "\"") + ",\"demod\":\"" + demodName(demod_) + "\",\"error\":\"" + jsonEscape(err_) + "\"" + meshJ + b;
+           "\",\"modeId\":\"" + jsonEscape(m.id) + "\",\"sub\":" + (m.sub.empty() ? "null" : "\"" + jsonEscape(m.sub) + "\"") + ",\"demod\":\"" + demodName(demod_) + "\",\"error\":\"" + jsonEscape(err_) + "\"" + meshJ + radio + b;
 }
 
 bool ServerHost::metrics(dect2::apipol::Metrics& m) {   // GET /api/v1/metrics (the headless server has no message ring yet: events stays 0)

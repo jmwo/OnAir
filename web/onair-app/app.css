@@ -97,3 +97,7 @@ canvas.const,canvas.map,canvas.spark{width:100%;background:#000;border-radius:6p
 
 .operator-bands { margin: 0 0 8px; }
 .operator-bands[hidden] { display: none; }
+
+.demodbar[hidden], .demodbar [hidden] { display: none; }
+
+#captureControls[hidden], #antennaRow[hidden] { display: none; }

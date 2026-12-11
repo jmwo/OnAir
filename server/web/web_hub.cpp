@@ -42,6 +42,7 @@ double wallSeconds() {
 struct WebHub::Session {
     int id = 0;
     UserClass cls = UserClass::Public;
+    bool ownerMonitor = false;
     std::string name, label, ip;
     int maxMinutes = 0;
     double created = 0, lastAction = 0;
@@ -284,7 +285,15 @@ void WebHub::reconfigureCapture(double centre, double rate) {
     }
     const std::string msg = "{\"type\":\"capture\",\"centre_hz\":" + jsonNumber(centre) + ",\"rate_hz\":" + jsonNumber(rate) + "}";
     for (auto& s : ss) {
-        { std::lock_guard<std::mutex> g(s->m); s->dirty = true; }
+        {
+            std::lock_guard<std::mutex> g(s->m);
+            s->dirty = true;
+            if (s->ownerMonitor) {
+                s->freqHz = centre;
+                s->haveFreq = rate > 0;
+                sendState(*s);
+            }
+        }
         enqueue(*s, OutMsg{msg, false, 0});
     }
 }
@@ -476,7 +485,8 @@ int WebHub::admit(const AdmitRequest& r, std::string& code, std::string& why) {
             bans_.erase(b);
         }
     }
-    if ((int)sessions_.size() >= lim_.maxUsers) { why = "the server is full, try again later"; rejected_++; return 0; }
+    const auto listeners = std::count_if(sessions_.begin(), sessions_.end(), [](const auto& entry) { return !entry.second->ownerMonitor; });
+    if (listeners >= lim_.maxUsers) { why = "the server is full, try again later"; rejected_++; return 0; }
     int fromIp = 0;
     for (auto& kv : sessions_) if (kv.second->ip == r.ip) fromIp++;
     if (fromIp >= lim_.maxPerIp) { why = "too many sessions from your address"; rejected_++; return 0; }
@@ -505,6 +515,28 @@ int WebHub::admit(const AdmitRequest& r, std::string& code, std::string& why) {
     sessions_[s->id] = s;
     admitted_++;
     logLine("web: session " + std::to_string(s->id) + " joined (" + userClassName(s->cls) + (logIp_ ? ", " + r.ip : std::string()) + ")");
+    return s->id;
+}
+
+int WebHub::admitOwnerMonitor(std::string& why) {
+    std::lock_guard<std::mutex> g(mu_);
+    int monitors = 0;
+    for (const auto& entry : sessions_) if (entry.second->ownerMonitor) ++monitors;
+    if (monitors >= 4) { why = "too many operator monitoring sessions"; return 0; }
+    auto s = std::make_shared<Session>();
+    s->id = nextId_++;
+    if (nextId_ > 1000000000) nextId_ = 1;
+    s->ownerMonitor = true;
+    s->cls = UserClass::Member;
+    s->name = "Operator monitor";
+    s->created = s->lastAction = wallSeconds();
+    s->freqHz = pubCentre_.load();
+    s->haveFreq = pubRate_.load() > 0;
+    if (s->freqHz >= 87.5e6 && s->freqHz <= 108e6) s->rx.demod = Demod::Wfm;
+    else if (s->freqHz >= 118e6 && s->freqHz < 137e6) s->rx.demod = Demod::Am;
+    defaultPassband(s->rx.demod, s->rx.lowHz, s->rx.highHz);
+    sessions_[s->id] = s;
+    sendState(*s);
     return s->id;
 }
 
@@ -664,11 +696,11 @@ void WebHub::handle(int id, const ClientMsg& m) {
             fail(err::NotAllowed, L.controlMode == HubLimits::CtlSlot ? "you need the control slot to tune: press Take control" : L.controlMode == HubLimits::CtlMembers ? "only people with the password or an invite can tune this radio" : "the owner of this radio has switched tuning off");
             return;
         }
-        if (!(rate > 0)) { receiverStopped(s, true); return; }   // no samples: nothing to tune in yet (#496)
+        if (!(rate > 0) && (!s.ownerMonitor || m.hasFreq)) { receiverStopped(s, true); return; }   // no samples: nothing to tune in yet (#496)
         RxSettings r = s.rx;
         if (m.hasDemod) {
             bool ok;
-            { std::lock_guard<std::mutex> pg(polMu_); ok = policy_.demodAllowed(m.demod); }
+            { std::lock_guard<std::mutex> pg(polMu_); ok = s.ownerMonitor || policy_.demodAllowed(m.demod); }
             if (!ok) { fail(err::NotAllowed, "the host has turned this mode off"); return; }
             if (m.demod != r.demod && !m.hasPass) defaultPassband(m.demod, r.lowHz, r.highHz);
             r.demod = m.demod;
@@ -705,7 +737,7 @@ void WebHub::handle(int id, const ClientMsg& m) {
         s.dirty = true;
     } else if (m.type == ClientMsg::Bandwidth) {
         // the listener's own passband width: centred on the current passband, kept inside the mode's limits and the host's ranges; never a retune
-        if (!s.haveFreq || !(rate > 0)) { fail(err::NotAllowed, "tune a station first"); return; }
+        if (!s.ownerMonitor && (!s.haveFreq || !(rate > 0))) { fail(err::NotAllowed, "tune a station first"); return; }
         RxSettings r = s.rx;
         double lo = 0, hi = 0;
         passbandLimits(r.demod, lo, hi);
@@ -724,13 +756,13 @@ void WebHub::handle(int id, const ClientMsg& m) {
         if (m.hasAgc) s.rx.agc = m.agc;
         if (m.hasGain) s.rx.gainDb = m.gainDb;
         if (m.hasDeemph) s.rx.deemphUs = m.deemphUs;
-        s.dirty = true;
+        if (s.vrx) s.vrx->setAudioControls(s.rx);
     } else if (m.type == ClientMsg::Audio) {
         if (m.on) {
             const double kbps = (m.codec == AudioCodec::Pcm16 ? 16.0 : 4.0) * m.rateHz / 1000.0 + 2.0;
-            if (kbps > L.maxKbpsUser * 0.8) { fail(err::OutOfRange, "too much for this server's bandwidth per listener: use adpcm or a lower rate"); return; }
+            if (!s.ownerMonitor && kbps > L.maxKbpsUser * 0.8) { fail(err::OutOfRange, "too much for this server's bandwidth per listener: use adpcm or a lower rate"); return; }
         }
-        const int wantRate = L.maxAudioRate > 0 ? std::min(m.rateHz, L.maxAudioRate) : m.rateHz;
+        const int wantRate = !s.ownerMonitor && L.maxAudioRate > 0 ? std::min(m.rateHz, L.maxAudioRate) : m.rateHz;
         if (wantRate != s.arate) s.dirty = true;
         s.audioOn = m.on; s.codec = m.codec; s.arate = wantRate;
         s.ad = AdpcmState();
@@ -813,6 +845,7 @@ void WebHub::subscribe(const std::shared_ptr<Session>& sp, const ClientMsg& m) {
 // ---------------------------------------------------------------- frequency ranges
 void WebHub::refreshView(Session& s) {
     // under s.m (lock order: s.m, then polMu_)
+    if (s.ownerMonitor) return;
     const unsigned g = rangeGen_.load();
     if (s.rvGen == g) return;
     std::lock_guard<std::mutex> pg(polMu_);
@@ -975,6 +1008,7 @@ void WebHub::receiverStopped(Session& s, bool mayTune) {
 }
 
 bool WebHub::canTune(const Session& s, const HubLimits& L) const {
+    if (s.ownerMonitor) return true;
     switch (L.controlMode) {
         case HubLimits::CtlEveryone: return true;
         case HubLimits::CtlMembers: return s.cls != UserClass::Public;
@@ -1033,6 +1067,7 @@ void WebHub::tick() {
                 s.bytesMark = s.bytes;
             }
             total += s.kbps;
+            if (s.ownerMonitor) continue;
             const bool over = s.cpuPct > L.sessionCpuPct || s.kbps > L.maxKbpsUser;
             if (over) {
                 if (s.degrade < 3) s.degrade++;

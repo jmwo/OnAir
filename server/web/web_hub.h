@@ -108,6 +108,7 @@ public:
 
     // connections
     int admit(const AdmitRequest& r, std::string& code, std::string& why);   // > 0: the session id; else code / why say why
+    int admitOwnerMonitor(std::string& why);   // called only by an authenticated app owner
     void handle(int id, const ClientMsg& m);                                  // the replies go into the session's queue
     void error(int id, const std::string& code, const std::string& why);      // a text error into the session's queue
     // Takes the queued messages. False: the session has ended (kicked: reason set, the connection sends it and closes)

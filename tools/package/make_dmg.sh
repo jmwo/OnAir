@@ -12,6 +12,8 @@ BUILD=build-release
 # Homebrew dependencies from the macOS 15 release runners set the supported floor.
 MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-15.0}
 export MACOSX_DEPLOYMENT_TARGET
+# A local bundle may need a higher floor for its Homebrew libraries while reusing compiled OnAir objects.
+BUNDLE_MINIMUM=${ONAIR_MACOS_BUNDLE_MINIMUM:-$MACOSX_DEPLOYMENT_TARGET}
 # FFmpeg: the LGPL shared build of tools/package/build_ffmpeg.sh (the same as on Linux), never Homebrew's, which is configured with --enable-gpl.
 # OnAir links its dylibs dynamically; bundle_macos.py copies them into OnAir.app/Contents/Frameworks. The workflow caches $FFMPEG_PREFIX; built here when it is missing.
 FFMPEG_PREFIX=${FFMPEG_PREFIX:-$PWD/$BUILD/ffmpeg}
@@ -42,7 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+  <key>LSMinimumSystemVersion</key><string>$BUNDLE_MINIMUM</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>OnAir listens to a sound card input or a radio's USB audio (for example an IC-7300's USB Audio CODEC) when you pick it as the source, and to the microphone for transmit.</string>
   <key>NSCameraUsageDescription</key><string>OnAir uses a camera only when you pick it as the picture source for analog or digital TV transmit.</string>
@@ -70,7 +72,7 @@ if [ -f third_party/sddc_fx3/SDDC_FX3.img ]; then
   cp third_party/sddc_fx3/README-OnAir.md "$APP/Contents/Resources/licenses/sddc_fx3/NOTICE.md"
 fi
 RTL_FW=$BUILD/rtlsdr-blog-framework
-bash tools/package/build_rtlsdr_blog_macos.sh "$RTL_FW"
+MACOSX_DEPLOYMENT_TARGET="$BUNDLE_MINIMUM" bash tools/package/build_rtlsdr_blog_macos.sh "$RTL_FW"
 export ONAIR_RTLSDR_FRAMEWORK="$RTL_FW"
 python3 tools/package/bundle_macos.py "$APP" || { echo "Failed to bundle radio libraries"; exit 1; }
 python3 tools/package/check_macos_target.py "$APP"

@@ -35,3 +35,28 @@ test("the jitter buffer counts an underrun when it runs dry", () => {
   r.pull(new Float32Array(16000)); // one second of output needs more than was queued
   assert.ok(r.underruns >= 1);
 });
+
+test("both web players build a larger reserve after an underrun", () => {
+  const { RingPlayer } = require("../../onair-web/onair-worklet.js");
+  for (const Player of [Ring, RingPlayer]) {
+    const rate = 12000;
+    const player = new Player(rate);
+    player.push(new Float32Array(2400).fill(0.5), rate);
+    player.pull(new Float32Array(rate));
+    assert.equal(player.underruns, 1);
+
+    const out = new Float32Array(16);
+    player.push(new Float32Array(2400).fill(0.5), rate);
+    player.pull(out);
+    assert.equal(out[0], 0);
+    player.push(new Float32Array(1200).fill(0.5), rate);
+    player.pull(out);
+    assert.equal(out[0], 0.5);
+
+    player.pull(new Float32Array(3100));
+    player.push(new Float32Array(2400).fill(0.5), rate);
+    player.pull(out);
+    assert.equal(out[0], 0.5, "the refilled reserve survived a 258 ms gap");
+    assert.equal(player.underruns, 1);
+  }
+});

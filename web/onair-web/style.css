@@ -226,6 +226,9 @@ button.tab:hover { background: var(--tab-h); }
 .sb { display: flex; flex-direction: column; justify-content: center; border: 1px solid var(--edge); background: var(--frame); padding: 0 8px; min-width: 84px; line-height: 1.15; }
 .sl { font-size: 9px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
 .sv { color: var(--bright); white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+#bufUnderrun { color: #ffba68; font-size: 11px; font-weight: bold; white-space: nowrap; }
+#bufUnderrun:not([hidden]) { display: block; }
+.sb:has(#bufUnderrun:not([hidden])) > .sl { display: none; }
 .sbtext { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 0 8px; white-space: nowrap; overflow: hidden; }
 .sbtext #footInfo { overflow: hidden; text-overflow: ellipsis; }
 #cursor { align-self: center; min-width: 18ch; text-align: right; padding-right: 6px; }

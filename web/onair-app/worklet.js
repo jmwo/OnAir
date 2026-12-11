@@ -3,7 +3,7 @@
 
 /* OnAir Web 3.9 audio: a jitter buffer with a linear resampler. Runs inside an AudioWorklet (registered as "onair-player") and in node
  * for the tests. Mono Float32 frames at the stream's rate are pushed; process() pulls them at the context's rate.
- * Target latency 100 ms; over 400 ms queued the oldest audio is dropped; after an underrun the buffer refills to the target first. */
+ * Start with 200 ms of audio and increase the refill target after underruns, up to 500 ms by default. */
 (function (root, factory) {
   const lib = factory();
   if (typeof module === "object" && module.exports) module.exports = lib;
@@ -12,7 +12,7 @@
     class OnAirPlayer extends AudioWorkletProcessor {
       constructor() {
         super();
-        this.ring = new lib.Ring(sampleRate, 0.1, 0.4);
+        this.ring = new lib.Ring(sampleRate);
         this.port.onmessage = (e) => {
           const m = e.data;
           if (m.samples) this.ring.push(m.samples, m.rate);
@@ -34,7 +34,8 @@
   "use strict";
   class Ring {
     constructor(outRate, targetSec, maxSec) {
-      this.outRate = outRate; this.targetSec = targetSec || 0.1; this.maxSec = maxSec || 0.4;
+      this.outRate = outRate; this.targetSec = targetSec || 0.2; this.maxSec = maxSec || 0.9;
+      this.maxTargetSec = Math.min(0.5, this.maxSec * 0.75);
       this.inRate = 16000; this.queue = []; this.queued = 0; this.pos = 0; this.primed = false; this.last = 0;
       this.underruns = 0; this.drops = 0; this.gain = 1;
     }
@@ -54,7 +55,16 @@
         this.primed = true;
       }
       for (let i = 0; i < out.length; i++) {
-        if (!this.queue.length) { this.primed = false; this.underruns++; for (; i < out.length; i++) out[i] = 0; return; }
+        if (!this.queue.length) {
+          this.primed = false;
+          this.pos = 0;
+          this.underruns++;
+          if (this.targetSec < this.maxTargetSec) {
+            this.targetSec = Math.min(this.targetSec + 0.08, this.maxTargetSec);
+          }
+          out.fill(0, i);
+          return;
+        }
         const q = this.queue[0];
         const i0 = Math.floor(this.pos), frac = this.pos - i0;
         const a = q[i0], b = i0 + 1 < q.length ? q[i0 + 1] : (this.queue.length > 1 ? this.queue[1][0] : a);

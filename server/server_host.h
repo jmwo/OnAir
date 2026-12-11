@@ -56,6 +56,7 @@ public:
     bool setMode(int family, const std::string& subId, std::string& err) override;
     bool setModeKeepCentre(int family, const std::string& subId, std::string& err);   // a visitor's mode change: the centre stays
     bool setFrequencyHz(double hz, std::string& err) override;
+    bool setRadioCapture(double hz, double rate, const std::string& antenna, std::string& err);
     bool setSampleRateHz(double hz, std::string& err) override;
     bool setCaptureBandwidthHz(double hz, std::string& err) override;
     bool setGainDb(double db, std::string& err) override;

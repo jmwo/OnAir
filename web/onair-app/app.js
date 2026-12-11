@@ -11,7 +11,7 @@
     info: null, session: null, csrf: "", perms: { control: false, owner: false, role: "none" },
     status: null, modes: null, schemas: null, ws: null, wsOk: false, retry: 1000,
     spec: null, panel: null, audio: null, listening: false, advanced: localStorage.getItem("onair.advanced") === "1",
-    bins: 1024, fps: 10, panelMs: 500, arate: 16000, tuneHz: 0, lastPanelSeq: -1, lastRow: null, schemaStd: -1, recAudio: false,
+    bins: 1024, fps: 10, panelMs: 500, arate: 0, monitorSupported: false, tuneHz: 0, lastPanelSeq: -1, lastRow: null, schemaStd: -1, recAudio: false,
   };
 
   // ---- helpers
@@ -44,7 +44,8 @@
     $("recCard").hidden = !S.perms.owner;
     $("operatorBands").hidden = !S.perms.owner;
     const ro = !S.perms.control;
-    for (const id of ["modebtn", "startbtn", "gain", "autogain", "demod", "rate", "bw", "dev", "autostart"]) $(id).disabled = ro;
+    for (const id of ["modebtn", "demod"]) $(id).disabled = ro;
+    for (const id of ["startbtn", "gain", "rate", "bw", "dev", "autostart"]) $(id).disabled = !S.perms.owner;
     if (s.role === "none") showLogin(s.needs);
     else if (s.role === "owner" && !S.info.hasPassword && s.implicit && !sessionStorage.getItem("onair.setupLater")) showSetup();
     return s;
@@ -107,8 +108,19 @@
   let lastInfo = "";
   function specInfo(text) { if (text !== lastInfo) { lastInfo = text; $("specinfo").textContent = text; } }   // not rewritten when unchanged
   function send(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
-  function sub() { send({ type: "sub", panel: true, status: true, spectrum: $("specon").checked, bins: S.bins, fps: S.fps, panelMs: S.panelMs, audio: S.listening, rate: S.arate,
-                          zoom: S.spec ? S.spec.zoom : 1, zoomHz: S.spec ? S.spec.zoomHz : 0 }); }
+  function receiverAudio() { return S.perms.owner && S.monitorSupported && $("monitorMode").value === "receiver"; }
+  function syncAudioSource() {
+    $("monitorSource").hidden = !S.perms.owner || !S.monitorSupported;
+    $("demodbar").hidden = !receiverAudio();
+    $("demod").disabled = !S.perms.control || receiverAudio();
+    if (S.spec && !receiverAudio()) S.spec.setPassband(NaN, NaN);
+  }
+  function sub() {
+    const monitor = receiverAudio();
+    const rate = S.arate || (monitor ? (S.barMode === "wfm" ? 48000 : 12000) : (S.info?.decoderAudioRate || 16000));
+    send({ type: "sub", panel: true, status: true, spectrum: $("specon").checked, bins: S.bins, fps: S.fps,
+      panelMs: S.panelMs, audio: S.listening, rate, monitor, zoom: S.spec ? S.spec.zoom : 1, zoomHz: S.spec ? S.spec.zoomHz : 0 });
+  }
   function setState(cls, text) { $("dot").className = "dot " + cls; $("state").textContent = text; }
   // the demodulator bar: the viewer's own mode, bandwidth, squelch and AGC (the server's state message gives the current values)
   function fillBw(mode) {
@@ -119,27 +131,44 @@
     }
   }
   function syncBar(s) {
+    if (!receiverAudio()) return;
     if (S.spec) S.spec.setPassband(+s.low_hz, +s.high_hz);
-    for (const b of document.querySelectorAll("#demodbar [data-mode]")) b.classList.toggle("on", b.dataset.mode === s.mode);
-    if (s.mode !== S.barMode) {
-      S.barMode = s.mode; fillBw(s.mode);
-      if (isFinite(s.high_hz) && isFinite(s.low_hz)) {
-        const kHz = (s.high_hz - s.low_hz) / 1000, sel = $("bwsel");
-        let best = -1;
-        for (let i = 0; i < sel.options.length; i++) if (best < 0 || Math.abs(+sel.options[i].value - kHz) < Math.abs(+sel.options[best].value - kHz)) best = i;
-        if (best >= 0) sel.selectedIndex = best;
+    for (const b of document.querySelectorAll("#demodbar [data-mode]")) {
+      b.classList.toggle("on", b.dataset.mode === s.mode);
+      b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode));
+    }
+    const changed = s.mode !== S.barMode;
+    if (changed) { S.barMode = s.mode; fillBw(s.mode); }
+    if (isFinite(s.high_hz) && isFinite(s.low_hz)) {
+      const kHz = (s.high_hz - s.low_hz) / 1000, sel = $("bwsel");
+      if (![...sel.options].some(o => Math.abs(+o.value - kHz) < 0.0005)) {
+        const custom = [...sel.options].find(o => o.dataset.custom);
+        if (custom) custom.remove();
+        const o = el("option", "", kHz < 1 ? Math.round(kHz * 1000) + " Hz" : kHz + " kHz");
+        o.value = kHz; o.dataset.custom = "1"; sel.appendChild(o);
       }
+      sel.value = String(kHz);
     }
     if (isFinite(s.squelch_db) && !S.focus("sq")) $("sq").value = s.squelch_db;
-    if (s.agc && !S.focus("agc")) $("agc").checked = s.agc !== "off";
+    if (s.agc && !S.focus("agc")) $("agc").value = s.agc;
+    $("audioGain").disabled = s.agc !== "off";
+    if (isFinite(s.gain_db) && !S.focus("audioGain")) $("audioGain").value = s.gain_db;
+    $("deemphasisRow").hidden = s.mode !== "wfm";
+    if (isFinite(s.deemph_us)) $("deemph").value = s.deemph_us;
+    if (changed && S.listening && !S.arate) sub();
   }
   function barSend(action, value) {
-    const msg = L.barMessage(action, value);
+    const msg = receiverAudio() && L.barMessage(action, value);
     if (msg) send(msg);
   }
   function onText(j) {
     if (j.type === "state") { syncBar(j); return; }
-    if (j.type === "hello") { S.perms = L.permissions(j); return; }
+    if (j.type === "hello") {
+      S.perms = L.permissions(j);
+      S.monitorSupported = j.monitor === true;
+      syncAudioSource(); sub();
+      return;
+    }
     if (j.type === "status") { onStatus(j.data); return; }
     if (j.type === "panel") { onPanel(j); return; }
     if (j.type === "error") { if (j.code === "busy" || j.code === "login") return; toast(j.message || j.code, true); return; }
@@ -153,15 +182,37 @@
     $("startbtn").textContent = s.running || s.wanted ? "Stop" : "Start";
     $("startbtn").className = s.running || s.wanted ? "" : "p";
     if (S.spec && isFinite(s.captureCentreHz)) S.spec.setCapture(s.captureCentreHz, s.captureRateHz);
-    $("listenbtn").title = s.audioSource === "voice" ? "Listen: the decoded speech of this voice mode (needs the voice codec installed on the server, as in the desktop app)"
+    $("listenbtn").title = receiverAudio() ? "Listen to the selected receiver mode" : s.audioSource === "voice" ? "Listen: the decoded speech of this voice mode (needs the voice codec installed on the server, as in the desktop app)"
                          : s.audioSource === "fm" ? "Listen: the FM broadcast" : "Listen: the Listen demodulator (Radio card)";
     S.optValues = s.options && s.options.values ? s.options.values : {};
     if (isFinite(s.frequencyHz) && !S.editingFreq) { S.tuneHz = s.frequencyHz; $("freq").textContent = L.formatMhz(s.frequencyHz); S.spec.setTune(s.frequencyHz); }
     $("modename").textContent = row ? row.name + (row.sub ? "" : "") : (s.mode || "Mode");
+    const hardwareSource = !["synthetic", "file", "audio", "unknown"].includes(s.deviceKind);
+    $("gain").disabled = !S.perms.owner || !hardwareSource;
+    const canSetRate = s.captureRateControl ?? hardwareSource;
+    $("rate").disabled = !S.perms.owner || !canSetRate;
+    $("captureControls").hidden = !S.perms.owner || (!canSetRate && !s.antennaChoices?.length);
+    $("bw").disabled = !S.perms.owner || (!hardwareSource && s.deviceKind !== "synthetic");
     if (!S.focus("gain")) $("gain").value = Math.round(s.gainDb);
-    if (!S.focus("rate")) $("rate").value = s.sampleRateHz ? +(s.sampleRateHz / 1e6).toFixed(3) : 0;
+    if (!S.focus("rate")) $("rate").value = (s.requestedRateHz ?? s.sampleRateHz ?? 0) / 1e6;
+    const antennas = S.perms.owner ? s.antennaChoices : null;
+    $("antennaRow").hidden = !antennas?.length;
+    if (antennas && !S.focus("antenna")) {
+      const select = $("antenna");
+      if (JSON.stringify(antennas) !== select.dataset.choices) {
+        select.replaceChildren();
+        for (const choice of antennas) {
+          const label = choice === "default" ? "Radio default" : choice === "by-band" ? "By frequency (C below 30 MHz, A above)" : choice;
+          const option = el("option", "", label);
+          option.value = choice;
+          select.appendChild(option);
+        }
+        select.dataset.choices = JSON.stringify(antennas);
+      }
+      select.value = s.antennaChoice;
+    }
     if (s.server) { if (!S.focus("demod")) $("demod").value = s.server.demod || "auto"; $("autostart").checked = !!s.server.autostart; }
-    if (s.error) $("ctlerr").textContent = s.error; else $("ctlerr").textContent = "";
+    $("ctlerr").textContent = s.error || s.radioNote || "";
     const t = [];
     if (s.running) t.push((s.sampleRateHz / 1e6).toFixed(3) + " Msps", "load " + s.loadPct + " %", "dropped " + s.droppedSamples);
     if (s.app) t.push(s.app.viewers + " visitor" + (s.app.viewers === 1 ? "" : "s"));
@@ -258,7 +309,19 @@
     finally { S.retuning = false; }
   }
   for (const button of $("operatorBands").querySelectorAll("[data-centre-hz]")) {
-    button.addEventListener("click", () => tune(Number(button.dataset.centreHz), false));
+    button.addEventListener("click", async () => {
+      if (!S.perms.owner || S.retuning) return;
+      const capture = { hz: Number(button.dataset.centreHz) };
+      if (S.status?.sdrplay) capture.rate = Number(button.dataset.sdrplayRate) * 1e6;
+      S.retuning = true;
+      try {
+        await api("capture", capture);
+        S.spec.clear();
+        S.spec.setZoom(1, 0);
+        if (receiverAudio()) barSend("mode", button.dataset.mode);
+      } catch (e) { toast(e.message, true); }
+      finally { S.retuning = false; }
+    });
   }
   $("freqbox").onclick = () => {
     if (!S.perms.owner || S.editingFreq) return;
@@ -317,7 +380,16 @@
     setTimeout(() => search.focus(), 50);
   }
   async function setMode(m) {
-    try { await api("mode", { family: m.family, sub: m.sub || "" }); toast(m.name); } catch (e) { toast(e.message, true); }
+    if (S.retuning) return;
+    S.retuning = true;
+    try {
+      await api("mode", { family: m.family, sub: m.sub || "" });
+      S.spec.clear();
+      S.spec.setZoom(1, 0);
+      onStatus(await api("status"));
+      toast(m.name);
+    } catch (e) { toast(e.message, true); }
+    finally { S.retuning = false; }
   }
   $("modebtn").onclick = showModes;
 
@@ -329,13 +401,16 @@
     } catch (e) { toast(e.message, true); }
   };
   $("gain").onchange = () => api("gain", { db: Number($("gain").value) }).catch(e => toast(e.message, true));
-  $("autogain").onchange = () => toast($("autogain").checked ? "Automatic gain is set in the desktop app; the server keeps a fixed gain" : "Fixed gain");
   $("demod").onchange = () => api("demod", { demod: $("demod").value }).catch(e => toast(e.message, true));
   for (const b of document.querySelectorAll("#demodbar [data-mode]")) b.onclick = () => barSend("mode", b.dataset.mode);
   $("bwsel").onchange = () => barSend("bandwidth", +$("bwsel").value * 1000);
-  $("sq").oninput = () => barSend("squelch", +$("sq").value);
-  $("agc").onchange = () => barSend("agc", $("agc").checked);
+  $("sq").onchange = () => barSend("squelch", +$("sq").value);
+  $("agc").onchange = () => barSend("agc", $("agc").value);
+  $("audioGain").onchange = () => barSend("gain", Number($("audioGain").value));
+  $("deemph").onchange = () => barSend("deemph", Number($("deemph").value));
+  $("monitorMode").onchange = () => { syncAudioSource(); sub(); };
   $("autostart").onchange = () => api("autostart", { on: $("autostart").checked }).catch(e => toast(e.message, true));
+  $("antenna").onchange = () => api("capture", { antenna: $("antenna").value }).catch(e => toast(e.message, true));
   $("rate").onchange = () => api("samplerate", { hz: Number($("rate").value) * 1e6 }).catch(e => toast(e.message, true));
   $("bw").onchange = () => api("bandwidth", { hz: Number($("bw").value) * 1e6 }).catch(e => toast(e.message, true));
   $("dev").onchange = () => { if (S.status && S.status.running) api("start", { device: Number($("dev").value) }).catch(e => toast(e.message, true)); };
@@ -351,7 +426,7 @@
   $("bins").onchange = () => { S.bins = wantBins(); sub(); };
   $("specon").onchange = () => { sub(); if (!$("specon").checked) S.spec.clear(); };
   $("panelrate").onchange = () => { S.panelMs = Math.round(1000 / Number($("panelrate").value)); sub(); };
-  $("arate").onchange = () => { S.arate = Number($("arate").value); if (S.listening) { send({ type: "sub", audio: false }); sub(); } };
+  $("arate").onchange = () => { S.arate = Number($("arate").value); if (S.listening) sub(); };
   async function loadDevices() {
     try {
       const d = await api("devices");
@@ -438,7 +513,7 @@
         if (v !== cur) body[k] = v;
       }
       if (!Object.keys(body).length) { closeModal(); return; }
-      try { const r = await api("settings", body); closeModal(); toast("Saved: " + r.changed.join(", ")); await loadSession(); } catch (e) { err.textContent = e.message; }
+      try { const r = await api("settings", body); closeModal(); toast("Saved: " + r.changed.join(", ")); await loadSession(); syncAudioSource(); sub(); } catch (e) { err.textContent = e.message; }
     };
     box.append(save, err);
     box.appendChild(codecSection());

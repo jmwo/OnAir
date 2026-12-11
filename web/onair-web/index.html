@@ -78,6 +78,7 @@
       <div class="i1" id="infoA">NFM</div>
       <div class="i2 dim" id="infoB"></div>
     </div>
+    <button id="audioLogBtn" type="button" data-i18n="audio.log">Download audio log</button>
     <div class="grow"></div>
     <div class="adc">
       <div class="adch"><span id="signalLabel" data-i18n="meter.signal">Signal level</span><span id="sdb" class="mono">-- dBFS</span></div>
@@ -196,7 +197,7 @@
   <div class="sb"><span class="sl" data-i18n="sb.mode">Mode</span><span class="sv mono" id="sbMode">-</span></div>
   <div class="sb"><span class="sl" data-i18n="sb.listeners">Listeners</span><span class="sv mono" id="sbUsers">-</span></div>
   <div class="sb"><span class="sl" data-i18n="sb.state">State</span><span class="sv"><i class="led" id="sbLed" aria-hidden="true"></i><span id="sbState">Offline</span></span></div>
-  <div class="sb"><span class="sl" data-i18n="sb.buffer">Buffer</span><span class="sv mono" id="sbBuf">--</span></div>
+  <div class="sb"><span class="sl" data-i18n="sb.buffer">Buffer</span><span class="sv mono" id="sbBuf">--</span><span id="bufUnderrun" role="status" data-i18n="sb.underrun" hidden>Buffer underrun</span></div>
   <div class="sbtext"><span id="footInfo" class="dim"></span><span id="legal" class="dim" data-i18n="foot.legal">OnAir Web. Receive only: there is no transmit control.</span></div>
   <span id="cursor" class="mono dim" aria-hidden="true"></span>
 </footer>

@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+namespace onair_web { class WebHub; }
+
 namespace onair_app {
 
 struct AppOptions {
@@ -40,6 +42,7 @@ public:
     void webSocket(onair_web::AppWs& ws) override;
     Sessions& sessions() { return sessions_; }
     void setPublicModeAllowed(std::function<bool(const std::string& modeId)> f) { std::lock_guard<std::mutex> g(mu_); opt_.publicModeAllowed = std::move(f); }
+    void setMonitorHub(onair_web::WebHub& hub) { monitorHub_ = &hub; }
     int viewers() const { return viewers_.load(); }
     int connections() const { return conns_.load(); }
     void tick(double now);   // once a second: session expiry
@@ -54,6 +57,7 @@ private:
     onair_server::ConfigFile& cfg_;
     AppOptions opt_;
     Sessions sessions_;
+    onair_web::WebHub* monitorHub_ = nullptr;
     std::atomic<int> viewers_{0}, conns_{0};
     std::mutex mu_;   // cfg_ reads, opt_
 

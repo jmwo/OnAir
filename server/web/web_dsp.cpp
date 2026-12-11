@@ -179,7 +179,8 @@ bool VirtualRx::configure(const SharedFft& f, const RxSettings& sIn, std::string
     if (s.highHz - s.lowHz < 50) { err = "passband too narrow for this mode"; return false; }
     if (s.audioRate < 8000 || s.audioRate > 48000) { err = "bad audio rate"; return false; }
     chRate_ = demodRate(s.demod);
-    if (!slice_.configure(f, s.offsetHz, chRate_, err)) return false;
+    const double wfmMid = s.demod == Demod::Wfm ? 0.5 * (s.lowHz + s.highHz) : 0;
+    if (!slice_.configure(f, s.offsetHz + wfmMid, chRate_, err)) return false;
     s_ = s;
     if (s.demod != Demod::Wfm) {
         fc_ = 0.5 * (s.lowHz + s.highHz);
@@ -199,15 +200,30 @@ bool VirtualRx::configure(const SharedFft& f, const RxSettings& sIn, std::string
         wfmHist_.assign(2 * wfmTaps_.size(), 0.f);
         wfmPhase_ = 0;
         histPos_ = 0;
-        deA_ = s.deemphUs > 0 ? (float)(1.0 - std::exp(-1.0 / (48000.0 * s.deemphUs * 1e-6))) : 1.f;
+        const float cutoff = (float)(0.5 * (s.highHz - s.lowHz));
+        wfmFilter_ = cutoff < 100000.f || wfmMid != 0;
+        if (wfmFilter_) {
+            wfmIf_[0] = dect2::actl::bqLowpass(cutoff, 0.5412f, (float)chRate_);
+            wfmIf_[1] = dect2::actl::bqLowpass(cutoff, 1.3066f, (float)chRate_);
+            for (int i = 0; i < 2; ++i) wfmIfRe_[i] = wfmIfIm_[i] = {};
+        }
         if (!audioRs_.configure(48000, s.audioRate, 8)) { err = "audio resampler"; return false; }
     }
     prev_ = cf32(1, 0);
     fmDc_ = 0;
     const double fmAudioRate = s.demod == Demod::Wfm ? 48000.0 : chRate_;
     fmDcAlpha_ = (float)(1.0 - std::exp(-2.0 * M_PI * 5.0 / fmAudioRate));
+    setAudioControls(s);
     dcAcc_ = 0; deState_ = 0; agcEnv_ = 1e-3f; levelDb_ = -200; sqAbove_ = 0; sqClosed_ = s.squelchDb > -150;   // a set squelch starts closed
     return true;
+}
+
+void VirtualRx::setAudioControls(const RxSettings& s) {
+    s_.squelchDb = s.squelchDb;
+    s_.agc = s.agc;
+    s_.gainDb = s.gainDb;
+    s_.deemphUs = s.deemphUs;
+    deA_ = s.deemphUs > 0 ? (float)(1.0 - std::exp(-1.0 / (48000.0 * s.deemphUs * 1e-6))) : 1.f;
 }
 
 void VirtualRx::process(const float* re, const float* im, uint64_t blockNo, std::vector<float>& audio) {
@@ -236,7 +252,12 @@ void VirtualRx::process(const float* re, const float* im, uint64_t blockNo, std:
     if (d == Demod::Wfm) {
         const float k = (float)(chRate_ / (2 * M_PI * 75000.0));
         const size_t T = wfmTaps_.size();
-        for (const cf32& x : iq_) {
+        for (cf32 x : iq_) {
+            if (wfmFilter_) {
+                for (int i = 0; i < 2; ++i)
+                    x = cf32(dect2::actl::bqRun(wfmIf_[i], wfmIfRe_[i], x.real()),
+                             dect2::actl::bqRun(wfmIf_[i], wfmIfIm_[i], x.imag()));
+            }
             pw += (double)std::norm(x);
             const cf32 p = x * std::conj(prev_);
             prev_ = x;

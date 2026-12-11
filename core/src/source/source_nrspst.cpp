@@ -270,10 +270,13 @@ protected:
         return true;
     }
     bool configure(const TuneSettings& s, std::string& err, bool live) override {
-        (void)live;
         if (ws_.sock() == kBadSock) return false;
         NrspInfo i;
         { std::lock_guard<std::mutex> lk(infoMu_); i = info_; }
+        if (live && !i.canControl) {
+            err = "SDRconnect has given control to another client";
+            return false;
+        }
         std::string warn;
         bool ok = true;
         auto set = [&](const char* prop, const std::string& v) { ok = ok && ws_.sendText(msg("set_property", prop, v)); };

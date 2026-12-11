@@ -3,7 +3,7 @@
 
 /* OnAir Web: audio player. A jitter buffer with a linear resampler, used inside an AudioWorklet (and by the node tests).
  * Frames of Float32 mono at the stream's rate are pushed; process() pulls them at the context's rate.
- * Target latency about 120 ms; if more than 450 ms piles up the oldest audio is dropped; after an underrun it waits for the target again. */
+ * Start with 200 ms of audio and increase the refill target after underruns, up to 500 ms by default. */
 (function (root, factory) {
   const lib = factory(root);
   if (typeof module === "object" && module.exports) module.exports = lib;
@@ -14,18 +14,23 @@
   class RingPlayer {
     constructor(outRate, targetSec, maxSec) {
       this.outRate = outRate;
-      this.targetSec = targetSec || 0.12;
-      this.maxSec = maxSec || 0.45;
+      this.targetSec = targetSec || 0.2;
+      this.maxSec = maxSec || 0.9;
+      this.maxTargetSec = Math.min(0.5, this.maxSec * 0.75);
       this.inRate = 12000;
       this.queue = [];      // Float32Array chunks
       this.queued = 0;      // samples in the queue (input rate)
       this.pos = 0;         // fractional read position inside queue[0]
       this.primed = false;
+      this.refilling = false;
       this.last = 0;
       this.underruns = 0; this.drops = 0;
       this.gain = 1;
     }
-    get seconds() { return this.queued / this.inRate; }
+    get seconds() { return (this.queued - this.pos) / this.inRate; }
+    stats() {
+      return { buffered: this.seconds, underruns: this.underruns, drops: this.drops, refilling: this.refilling };
+    }
     push(samples, rate) {
       if (rate !== this.inRate) { this.flush(); this.inRate = rate; }
       this.queue.push(samples); this.queued += samples.length;
@@ -35,18 +40,27 @@
         if (this.seconds <= this.targetSec) break;
       }
     }
-    flush() { this.queue = []; this.queued = 0; this.pos = 0; this.primed = false; }
+    flush() { this.queue = []; this.queued = 0; this.pos = 0; this.primed = false; this.refilling = false; }
     /** Fill `out` (Float32Array) at the output rate. */
     pull(out) {
       const n = out.length;
       if (!this.primed) {
-        if (this.seconds >= this.targetSec) this.primed = true;
+        if (this.seconds >= this.targetSec) { this.primed = true; this.refilling = false; }
         else { out.fill(0); return; }
       }
       const step = this.inRate / this.outRate;
       for (let i = 0; i < n; i++) {
         const q = this.queue[0];
-        if (!q) { this.primed = false; this.underruns++; for (let j = i; j < n; j++) out[j] = 0; return; }
+        if (!q) {
+          this.primed = false;
+          this.refilling = true;
+          this.underruns++;
+          if (this.targetSec < this.maxTargetSec) {
+            this.targetSec = Math.min(this.targetSec + 0.08, this.maxTargetSec);
+          }
+          out.fill(0, i);
+          return;
+        }
         const i0 = Math.floor(this.pos), frac = this.pos - i0;
         let next = q[i0 + 1];
         if (next === undefined) next = this.queue[1] ? this.queue[1][0] : q[i0];
@@ -77,7 +91,7 @@
         const out = outputs[0][0];
         this.player.pull(out);
         for (let c = 1; c < outputs[0].length; c++) outputs[0][c].set(out);
-        if ((++this.n & 63) === 0) this.port.postMessage({ buffered: this.player.seconds, underruns: this.player.underruns, drops: this.player.drops });
+        if ((++this.n & 63) === 0) this.port.postMessage(this.player.stats());
         return true;
       }
     }

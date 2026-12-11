@@ -509,16 +509,57 @@
     S.outLvl = Math.max(lv, S.outLvl * 0.9);
     const of = $("outFill"); of.style.width = (S.outLvl * 100).toFixed(0) + "%"; of.className = S.outLvl > 0.92 ? "hot" : "";
     $("outLevel").setAttribute("aria-valuenow", String(Math.round(S.outLvl * 100)));
-    const bt = $("bufText");
-    if (S.audioOn && S.audioBuf && typeof S.audioBuf.buffered === "number") bt.textContent = "buf " + Math.round(S.audioBuf.buffered * 1000) + " ms" + (S.audioBuf.underruns ? " xr" + S.audioBuf.underruns : "");
-    else bt.textContent = "buf --";
-    $("sbBuf").textContent = bt.textContent.replace("buf ", "");
+    const stats = S.audioBuf;
+    const buffered = S.audioOn && stats ? Math.round(stats.buffered * 1000) + " ms" : "--";
+    const count = S.audioOn && stats && stats.underruns ? " · ×" + stats.underruns : "";
+    $("bufText").textContent = "buf " + buffered + count;
+    $("sbBuf").textContent = buffered + count;
+    const warning = $("bufUnderrun");
+    const underrun = S.audioOn && (stats?.refilling || now < bufferWarningUntil);
+    if (warning.hidden !== !underrun) warning.hidden = !underrun;
     if (now - (S.stAt || 0) > 250) { S.stAt = now; renderStatus(); }
     requestAnimationFrame(drawMeter);
   }
 
   // ---------- audio ----------
   const A = { ctx: null, node: null, gain: null, player: null, sp: null };
+  const audioLog = [];
+  let lastBufferLog = 0;
+  function logAudio(event, fields, now = performance.now()) {
+    audioLog.push({ ms: Math.round(now), event, ...fields });
+    if (audioLog.length >= 24000) audioLog.splice(0, 1000);
+  }
+  function downloadAudioLog() {
+    const report = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      mode: S.mode,
+      captureRateHz: S.cap?.rate_hz,
+      outputRateHz: A.ctx?.sampleRate,
+      player: A.node ? "AudioWorklet" : A.player ? "ScriptProcessor" : null,
+      entries: audioLog
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "onair-audio-log.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  let bufferWarningUntil = 0;
+  function updateAudioBuffer(stats) {
+    const now = performance.now();
+    const before = S.audioBuf;
+    if (S.audioOn && (now - lastBufferLog >= 150 || stats.underruns !== before?.underruns ||
+        stats.refilling !== before?.refilling || stats.drops !== before?.drops)) {
+      logAudio("buffer", { ...stats, state: A.ctx.state, hidden: document.hidden }, now);
+      lastBufferLog = now;
+    }
+    if (S.audioOn && stats.underruns > (S.audioBuf?.underruns || 0)) {
+      bufferWarningUntil = performance.now() + 3000;
+    }
+    S.audioBuf = stats;
+  }
   async function ensureAudio() {
     if (A.ctx) { if (A.ctx.state === "suspended") await A.ctx.resume(); return true; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -530,13 +571,16 @@
         await A.ctx.audioWorklet.addModule("onair-worklet.js");
         A.node = new AudioWorkletNode(A.ctx, "onair-player", { numberOfInputs: 0, outputChannelCount: [1] });
         A.node.connect(A.gain);
-        A.node.port.onmessage = (e) => { if (e.data.buffered !== undefined) S.audioBuf = e.data; };
+        A.node.port.onmessage = (e) => { if (e.data.buffered !== undefined) updateAudioBuffer(e.data); };
       } catch (e) { A.node = null; }
     }
     if (!A.node) {
       A.player = new window.OnAirPlayer.RingPlayer(A.ctx.sampleRate);
       A.sp = A.ctx.createScriptProcessor(2048, 0, 1);
-      A.sp.onaudioprocess = (e) => A.player.pull(e.outputBuffer.getChannelData(0));
+      A.sp.onaudioprocess = (e) => {
+        A.player.pull(e.outputBuffer.getChannelData(0));
+        updateAudioBuffer(A.player.stats());
+      };
       A.sp.connect(A.gain);
     }
     try {
@@ -592,9 +636,19 @@
     if (A.node) A.node.port.postMessage({ pcm: f32, rate: f.rate }, [f32.buffer]);
     else if (A.player) A.player.push(f32, f.rate);
   }
-  function flushAudio() { if (A.node) A.node.port.postMessage({ flush: true }); else if (A.player) A.player.flush(); }
+  function flushAudio() {
+    if (A.node || A.player) logAudio("flush");
+    if (A.node) A.node.port.postMessage({ flush: true });
+    else if (A.player) A.player.flush();
+  }
   async function toggleAudio() {
-    if (S.audioOn) { S.audioOn = false; send(L.msg.audio(false)); flushAudio(); if (S.rec) recStop(); }
+    if (S.audioOn) {
+      S.audioOn = false;
+      bufferWarningUntil = 0;
+      send(L.msg.audio(false));
+      flushAudio();
+      if (S.rec) recStop();
+    }
     else {
       if (!(await ensureAudio())) return; S.audioOn = true; S.audioSeq = -1; sendAudio();
       if (!(S.cap && S.cap.rate_hz > 0)) send(L.msg.tune({ freq_hz: S.freq, mode: S.mode, low_hz: S.low, high_hz: S.high }));   // a stopped receiver: the server starts it or says why not (#496)
@@ -608,6 +662,7 @@
   }
   function onAudio(f) {
     if (!S.audioOn) return;
+    logAudio("frame", { seq: f.seq, rate: f.rate, samples: f.samples.length, squelched: f.squelched });
     if (S.audioSeq >= 0) {
       const gap = (f.seq - S.audioSeq) >>> 0;
       if (gap > 1 && gap < 0x80000000) { S.lost += gap - 1; if (gap > 25) flushAudio(); }   // ADPCM frames carry their own state; a long gap restarts the buffer
@@ -1160,6 +1215,7 @@
       else if (k === "PageDown" && !own) changeFreq(-S.step * 10);
     });
     $("recBtn").addEventListener("click", recToggle);
+    $("audioLogBtn").addEventListener("click", downloadAudioLog);
     $("muteChk").addEventListener("change", (e) => { S.muted = e.target.checked; renderAudio(); applyVolume(); });
         $("themeBtn").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"));
     $("helpBtn").addEventListener("click", () => $("help").showModal());

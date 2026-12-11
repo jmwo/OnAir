@@ -30,7 +30,7 @@ const std::vector<SettingDef>& settingDefs() {
         // Access
         {"app_lan", "Access", "Your own network needs no password", "Computers on your private network (192.168.x.x, 10.x.x.x) are owners without logging in. Turn it off when other people share your network.", "bool", "1", false},
         {"app_public", "Access", "Public: anyone may watch", "People on the internet can open the page without a password and watch (read-only). Needs the relay or a forwarded port to be reachable.", "bool", "0", false},
-        {"app_public_tune", "Access", "Public may tune", "Visitors may also change the frequency and the mode. Never transmit, settings or recordings; private modes stay hidden.", "bool", "0", false},
+        {"app_public_tune", "Access", "Visitors may change decoder mode", "Visitors may change the decoder mode without moving the receiver. Private modes remain hidden.", "bool", "0", false},
         {"app_public_max", "Access", "Visitors at once", "More visitors than this see 'busy'. Each costs some CPU and bandwidth (see the figures in docs/WEB-3.9.md).", "int", "20", false},
         {"app_session_hours", "Access", "Stay logged in for (hours)", "How long a login lasts on one browser. 168 is one week.", "int", "168", false},
         // Server
@@ -127,10 +127,15 @@ bool WebApp::serveStatic(const AppRequest& r, AppReply& out) {
 std::string WebApp::infoJson(const Who& w, bool tls) {
     const AccessConfig a = sessions_.config();
     std::string name, version;
-    { std::lock_guard<std::mutex> g(mu_); name = opt_.name; version = opt_.version; }
+    int decoderAudioRate;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        name = opt_.name; version = opt_.version;
+        decoderAudioRate = (int)cfg_.num("app_audio_rate", 16000);
+    }
     return "{\"name\":" + jsonStr(name) + ",\"version\":" + jsonStr(version) + ",\"role\":\"" + roleName(w.role) + "\",\"loggedIn\":" + (w.loggedIn ? "true" : "false") +
            ",\"needs\":" + jsonStr(w.why) + ",\"hasPassword\":" + (a.passwordHash.empty() ? "false" : "true") + ",\"public\":" + (a.publicView ? "true" : "false") +
-           ",\"publicTune\":" + (a.publicTune ? "true" : "false") + ",\"publicMax\":" + std::to_string(a.publicMax) + ",\"tls\":" + (tls ? "true" : "false") +
+           ",\"decoderAudioRate\":" + std::to_string(decoderAudioRate) + ",\"publicTune\":" + (a.publicTune ? "true" : "false") + ",\"publicMax\":" + std::to_string(a.publicMax) + ",\"tls\":" + (tls ? "true" : "false") +
            ",\"viewers\":" + std::to_string(viewers_.load()) + ",\"connections\":" + std::to_string(conns_.load()) + "}";
 }
 
@@ -181,14 +186,14 @@ static bool strArg(const std::map<std::string, JsonVal>& b, const char* k, std::
     return true;
 }
 
-// what: "start", "stop", "mode", "frequency", "gain", "samplerate", "bandwidth", "demod", "autostart"
+// what: "start", "stop", "mode", "frequency", "capture", "gain", "samplerate", "bandwidth", "demod", "autostart"
 bool WebApp::control(const std::string& what, const std::map<std::string, JsonVal>& body, std::string& json, int& status, bool visitor) {
     std::string e;
     double v = 0;
     status = 200;
     json = "{\"ok\":true}";
     // a visitor (public_tune) may switch the mode and the demodulator; anything that moves the radio's centre, rate, gain or bandwidth is the owner's
-    if (visitor && (what == "frequency" || what == "gain" || what == "samplerate" || what == "bandwidth" || what == "autostart" || what == "start" || what == "stop")) {   // starting or stopping the radio is the owner's too
+    if (visitor && (what == "frequency" || what == "capture" || what == "gain" || what == "samplerate" || what == "bandwidth" || what == "autostart" || what == "start" || what == "stop")) {   // starting or stopping the radio is the owner's too
         status = 403; json = "{\"error\":\"watching only: visitors may change the mode and the demodulator, not the tuning\"}"; return true;
     }
     if (what == "start") {
@@ -198,6 +203,17 @@ bool WebApp::control(const std::string& what, const std::map<std::string, JsonVa
         return true;
     }
     if (what == "stop") { if (!host_.stop(e)) { status = 409; json = "{\"error\":" + jsonStr(e) + "}"; } return true; }
+    if (what == "capture") {
+        double hz = 0, rate = -1;
+        std::string antenna;
+        if ((body.count("hz") && (!numArg(body, "hz", hz) || !std::isfinite(hz) || hz <= 0 || hz > 1e12)) ||
+            (body.count("rate") && (!numArg(body, "rate", rate) || !std::isfinite(rate) || rate < 0)) ||
+            (body.count("antenna") && (!strArg(body, "antenna", antenna) || antenna.empty()))) {
+            status = 400; json = "{\"error\":\"invalid capture settings\"}"; return true;
+        }
+        if (!host_.setRadioCapture(hz, rate, antenna, e)) { status = 400; json = "{\"error\":" + jsonStr(e) + "}"; }
+        return true;
+    }
     if (what == "frequency") {
         if (!numArg(body, "hz", v) || v < 0 || v > 1e12) { status = 400; json = "{\"error\":\"hz must be a number\"}"; return true; }
         if (!host_.setFrequencyHz(v, e)) { status = 400; json = "{\"error\":" + jsonStr(e) + "}"; }
@@ -411,7 +427,7 @@ bool WebApp::api(const AppRequest& r, AppReply& out) {
         json(out, 200, j.empty() ? "{\"ok\":true}" : j);
         return true;
     }
-    static const char* const ctl[] = {"start", "stop", "mode", "frequency", "gain", "samplerate", "bandwidth", "demod", "autostart"};
+    static const char* const ctl[] = {"start", "stop", "mode", "frequency", "capture", "gain", "samplerate", "bandwidth", "demod", "autostart"};
     for (const char* c : ctl) {
         if (p != c) continue;
         if (!sessions_.mayControl(w)) { err(out, 403, "watching only: the owner did not allow visitors to tune"); return true; }
@@ -478,7 +494,10 @@ bool WebApp::applySettings(const std::map<std::string, JsonVal>& body, std::stri
             if (kv.second.kind != JsonVal::Num || !std::isfinite(kv.second.num) || kv.second.num != std::floor(kv.second.num) || kv.second.num < 0 || kv.second.num > 1e9) { why = kv.first + " must be a whole number"; return false; }
             v = std::to_string((long long)kv.second.num);
         } else if (kind.compare(0, 7, "choice:") == 0) {
-            const std::string s = kv.second.kind == JsonVal::Str ? kv.second.str : kv.second.kind == JsonVal::Num ? std::to_string((long long)kv.second.num) : "";
+            std::string s;
+            if (kv.second.kind == JsonVal::Str) s = kv.second.str;
+            else if (kv.second.kind == JsonVal::Num && std::isfinite(kv.second.num) && kv.second.num >= 0 &&
+                     kv.second.num <= 1e9 && kv.second.num == std::floor(kv.second.num)) s = std::to_string((long long)kv.second.num);
             bool ok = false;
             size_t i = 7;
             while (i <= kind.size()) { const size_t e = kind.find('|', i); const std::string c = kind.substr(i, e == std::string::npos ? std::string::npos : e - i); if (c == s) ok = true; if (e == std::string::npos) break; i = e + 1; }
@@ -497,6 +516,25 @@ bool WebApp::applySettings(const std::map<std::string, JsonVal>& body, std::stri
         std::lock_guard<std::mutex> g(mu_);
         for (const auto& kv : values) { cfg_.set(kv.first, kv.second); changed.push_back(kv.first); }
         if (values.count("web_name")) opt_.name = values["web_name"];
+    }
+    if (values.count("autostart") || values.count("audio_demod")) {
+        std::string reply;
+        std::map<std::string, JsonVal> value;
+        if (values.count("autostart")) {
+            value["on"].kind = JsonVal::Bool;
+            value["on"].b = values["autostart"] == "1";
+            host_.handleExtra("POST", "/api/v1/x/autostart", value, reply);
+        }
+        if (values.count("audio_demod")) {
+            value.clear();
+            value["demod"].kind = JsonVal::Str;
+            value["demod"].str = values["audio_demod"];
+            host_.handleExtra("POST", "/api/v1/x/demod", value, reply);
+        }
+    }
+    if (monitorHub_ && (values.count("web_name") || values.count("web_location") || values.count("web_antenna"))) {
+        std::lock_guard<std::mutex> g(mu_);
+        monitorHub_->setServerInfo(opt_.name, cfg_.get("web_location"), cfg_.get("web_antenna"));
     }
     sessions_.setConfig(accessFrom(cfg_));
     return true;
@@ -527,10 +565,11 @@ void WebApp::webSocket(onair_web::AppWs& ws) {
     conns_++;
     struct Done { WebApp& a; bool v; ~Done() { a.conns_--; if (v) a.viewers_--; } } done{*this, viewer};
     ws.sendText("{\"type\":\"hello\",\"role\":\"" + std::string(roleName(w.role)) + "\",\"control\":" + (sessions_.mayControl(w) ? "true" : "false") +
-                ",\"owner\":" + (w.role == Role::Owner ? "true" : "false") + ",\"csrf\":" + jsonStr(w.csrf) + "}");
+                ",\"owner\":" + (w.role == Role::Owner ? "true" : "false") +
+                ",\"monitor\":" + (!viewer && monitorHub_ ? "true" : "false") + ",\"csrf\":" + jsonStr(w.csrf) + "}");
 
     bool subPanel = true, subStatus = true, subSpec = false, subAudio = false;
-    int bins = 1024, fps = 10, panelMs = 500, audioRate = 16000, audioId = -1;
+    int bins = 1024, fps = 10, panelMs = 500, audioRate = 16000, audioId = -1, monitorId = 0;
     double zoom = 1, zoomHz = 0;   // waterfall zoom: 1 the whole capture; zoomHz the centre of the part shown (0: the capture's centre)
     double nextSpec = 0, nextPanel = 0, nextStatus = 0, nextAudio = 0;
     uint64_t specSeq = 0, panelSeq = 0;
@@ -556,15 +595,46 @@ void WebApp::webSocket(onair_web::AppWs& ws) {
                 if (numArg(j, "zoom", v) && std::isfinite(v)) zoom = std::max(1.0, std::min(1024.0, v));
                 if (numArg(j, "zoomHz", v) && std::isfinite(v)) zoomHz = std::max(0.0, v);
                 if (numArg(j, "panelMs", v)) panelMs = (int)std::max(250.0, std::min(5000.0, v));
-                if (numArg(j, "rate", v)) { audioRate = 8000; for (int x : {8000, 12000, 16000, 24000, 48000}) if (x <= v) audioRate = x; }   // the host's rates
-                if (j.count("audio") && asBool(j.at("audio"), b)) {
+                const int oldRate = audioRate;
+                if (numArg(j, "rate", v)) { audioRate = 8000; for (int x : {8000, 12000, 16000, 24000, 48000}) if (x <= v) audioRate = x; }
+                const int oldMonitorId = monitorId;
+                bool monitor = monitorId > 0;
+                if (j.count("monitor") && asBool(j.at("monitor"), b)) monitor = b && !viewer && monitorHub_;
+                if (monitor && monitorId == 0) {
                     std::string why;
-                    if (b && viewer && !viewerMayWatch(why)) { ws.sendText(errMsg("private", why)); b = false; }
-                    if (b && audioId < 0) { audioId = host_.audioOpen(audioRate); if (audioId < 0) ws.sendText(errMsg("audio", "no audio: too many listeners")); }
-                    if (!b && audioId >= 0) { host_.audioClose(audioId); audioId = -1; }
-                    subAudio = b && audioId >= 0;
+                    monitorId = monitorHub_->admitOwnerMonitor(why);
+                    if (!monitorId) ws.sendText(errMsg("monitor", why));
+                } else if (!monitor && monitorId) {
+                    monitorHub_->leave(monitorId);
+                    monitorId = 0;
                 }
+                bool audio = subAudio;
+                if (j.count("audio") && asBool(j.at("audio"), b)) audio = b;
+                std::string why;
+                if (audio && viewer && !viewerMayWatch(why)) { ws.sendText(errMsg("private", why)); audio = false; }
+                if (audioId >= 0 && (!audio || monitor || oldRate != audioRate)) { host_.audioClose(audioId); audioId = -1; }
+                if (monitorId) {
+                    if (audio != subAudio || oldRate != audioRate || monitorId != oldMonitorId) {
+                        onair_web::ClientMsg cmd;
+                        cmd.type = onair_web::ClientMsg::Audio;
+                        cmd.on = audio; cmd.codec = onair_web::AudioCodec::Pcm16; cmd.rateHz = audioRate;
+                        monitorHub_->handle(monitorId, cmd);
+                    }
+                } else if (!monitor && audio && audioId < 0) {
+                    audioId = host_.audioOpen(audioRate);
+                    if (audioId < 0) ws.sendText(errMsg("audio", "no audio: too many listeners"));
+                }
+                subAudio = audio && (monitorId || audioId >= 0);
                 nextSpec = nextPanel = nextStatus = 0;
+                continue;
+            }
+            if (type == "rx" || type == "bandwidth" || (type == "tune" && (j.count("mode") || j.count("low_hz")))) {
+                if (!monitorId) { ws.sendText(errMsg("forbidden", "select receiver audio as the operator first")); continue; }
+                onair_web::ClientMsg cmd;
+                std::string code, why;
+                if (!onair_web::parseClientMsg(msg, cmd, code, why)) ws.sendText(errMsg(code, why));
+                else if (cmd.hasFreq) ws.sendText(errMsg("forbidden", "monitor settings do not change the hardware frequency"));
+                else monitorHub_->handle(monitorId, cmd);
                 continue;
             }
             if (type == "tune" || type == "gain" || type == "mode") {
@@ -611,6 +681,30 @@ void WebApp::webSocket(onair_web::AppWs& ws) {
             std::string frame;
             if (host_.spectrumBinaryZoom(bins, zoom, zoomHz, seq, frame) && seq != specSeq) { specSeq = seq; ok = ws.sendBinary(frame); }
         }
+        if (ok && monitorId) {
+            std::vector<onair_web::OutMsg> messages;
+            std::string why;
+            if (!monitorHub_->drain(monitorId, messages, why)) {
+                monitorHub_->leave(monitorId);
+                monitorId = 0;
+                subAudio = false;
+                ok = ws.sendText(errMsg("monitor", why.empty() ? "receiver audio stopped" : why));
+            }
+            for (const auto& m : messages) {
+                if (!ok) break;
+                if (!m.binary) ok = ws.sendText(m.data);
+                else if (m.data.size() >= onair_web::kAudioHeader && m.data[0] == onair_web::kFrameAudio) {
+                    // Forward the hub's PCM using the existing app audio frame.
+                    std::string pcm(1, '\x02');
+                    pcm.append(m.data, 8, 4);
+                    if (m.data[16] & 1) {
+                        const size_t count = (uint8_t)m.data[2] | ((size_t)(uint8_t)m.data[3] << 8);
+                        pcm.append(2 * count, '\0');
+                    } else pcm.append(m.data, onair_web::kAudioHeader, std::string::npos);
+                    ok = ws.sendBinary(pcm);
+                }
+            }
+        }
         if (ok && subAudio && audioId >= 0 && now >= nextAudio) {
             nextAudio = now + 0.04;
             std::string pcm;
@@ -626,6 +720,7 @@ void WebApp::webSocket(onair_web::AppWs& ws) {
         if (!ok) break;
     }
     if (audioId >= 0) host_.audioClose(audioId);
+    if (monitorId) monitorHub_->leave(monitorId);
 }
 
 } // namespace onair_app

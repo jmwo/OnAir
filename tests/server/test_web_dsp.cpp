@@ -155,6 +155,21 @@ static void testFmCarrierOffset() {
     }
 }
 
+static void testWfmBandwidth() {
+    RxSettings s;
+    s.demod = Demod::Wfm;
+    const auto carrier = [](double t) {
+        const double a = 2 * M_PI * 100000 * t;
+        return cf32((float)std::cos(a), (float)std::sin(a)) * 0.1f;
+    };
+    float wide = 0, narrow = 0;
+    runRx(2.5e6, s, carrier, 0.2, &wide);
+    s.lowHz = -75000;
+    s.highHz = 75000;
+    runRx(2.5e6, s, carrier, 0.2, &narrow);
+    CHECK(narrow < wide - 10, "150 kHz WFM must reject an RF signal at +100 kHz (%.1f vs %.1f dBFS)", narrow, wide);
+}
+
 static void testSelectivityAndSquelch() {
     const double rate = 2.4e6, fc = -400000;
     // a strong carrier 20 kHz away must not reach a 12.5 kHz NFM channel
@@ -214,6 +229,7 @@ int main() {
     testDemods();
     testFmAudioGain();
     testFmCarrierOffset();
+    testWfmBandwidth();
     testSelectivityAndSquelch();
     testWaterfall();
     testRejectsBadConfig();

@@ -30,12 +30,12 @@
 <main id="main">
   <section id="spectrumSec" class="tab on">
     <div id="operatorBands" class="quick operator-bands" role="group" aria-label="Receiver bands" hidden>
-      <button type="button" data-centre-hz="14200000" title="Centre the receiver at 14.2 MHz">20 m</button>
-      <button type="button" data-centre-hz="97750000" title="Centre the receiver at 97.75 MHz">FM broadcast</button>
-      <button type="button" data-centre-hz="127500000" title="Centre the receiver at 127.5 MHz">Airband</button>
-      <button type="button" data-centre-hz="145000000" title="Centre the receiver at 145 MHz">2 m</button>
-      <button type="button" data-centre-hz="159250000" title="Centre the receiver at 159.25 MHz">Marine VHF</button>
-      <button type="button" data-centre-hz="435000000" title="Centre the receiver at 435 MHz">70 cm</button>
+      <button type="button" data-centre-hz="14200000" data-mode="usb" data-sdrplay-rate="2" title="Centre the receiver at 14.2 MHz">20 m</button>
+      <button type="button" data-centre-hz="97750000" data-mode="wfm" data-sdrplay-rate="10" title="Centre the receiver at 97.75 MHz">FM broadcast</button>
+      <button type="button" data-centre-hz="127500000" data-mode="am" data-sdrplay-rate="2" title="Centre the receiver at 127.5 MHz">Airband</button>
+      <button type="button" data-centre-hz="145000000" data-mode="nfm" data-sdrplay-rate="2" title="Centre the receiver at 145 MHz">2 m</button>
+      <button type="button" data-centre-hz="159250000" data-mode="nfm" data-sdrplay-rate="2" title="Centre the receiver at 159.25 MHz">Marine VHF</button>
+      <button type="button" data-centre-hz="435000000" data-mode="nfm" data-sdrplay-rate="2" title="Centre the receiver at 435 MHz">70 cm</button>
     </div>
     <div class="spec-wrap">
       <canvas id="spec" width="1024" height="160"></canvas>
@@ -50,11 +50,16 @@
         <span id="specinfo" class="muted"></span>
       </div>
     </div>
-    <div id="demodbar" class="demodbar" role="toolbar" aria-label="Listening">
+    <div id="monitorSource" class="quick operator-bands" hidden>
+      <label>Audio source <select id="monitorMode"><option value="receiver">Receiver audio</option><option value="decoder">Decoder audio</option></select></label>
+    </div>
+    <div id="demodbar" class="demodbar" role="toolbar" aria-label="Listening" hidden>
       <div class="modes"><button data-mode="am">AM</button><button data-mode="nfm">NFM</button><button data-mode="wfm">WFM</button><button data-mode="usb">USB</button><button data-mode="lsb">LSB</button><button data-mode="cw">CW</button></div>
       <label>Bandwidth <select id="bwsel" aria-label="Bandwidth"></select></label>
       <label>Squelch <input id="sq" type="range" min="-150" max="0" step="1" value="-150" aria-label="Squelch" title="Mutes weak signals; all the way left is off"></label>
-      <label><input type="checkbox" id="agc" checked> AGC</label>
+      <label>Audio AGC <select id="agc"><option value="off">Off</option><option value="slow" selected>Slow</option><option value="fast">Fast</option></select></label>
+      <label>Audio gain <input id="audioGain" type="number" min="-20" max="60" step="1" value="0" disabled> dB</label>
+      <label id="deemphasisRow" hidden>De-emphasis <select id="deemph"><option value="0">Off</option><option value="50" selected>50 µs</option><option value="75">75 µs</option></select></label>
     </div>
     <div id="quick" class="quick"></div>
   </section>
@@ -75,16 +80,18 @@
       <div class="row">
         <label>Radio<select id="dev"></select></label>
         <label>Gain (dB)<input id="gain" type="number" step="1"></label>
-        <label><input type="checkbox" id="autogain"> Automatic gain</label>
       </div>
       <div class="row">
         <label>Listen as<select id="demod"><option value="auto">Automatic</option><option value="nfm">Narrow FM</option><option value="am">AM</option><option value="usb">USB</option><option value="lsb">LSB</option></select></label>
-        <label>Audio rate<select id="arate"><option>8000</option><option>12000</option><option selected>16000</option><option>24000</option><option>48000</option></select></label>
+        <label>Audio rate<select id="arate"><option value="0" selected>Automatic</option><option>8000</option><option>12000</option><option>16000</option><option>24000</option><option>48000</option></select></label>
         <label><input type="checkbox" id="autostart"> Start with the server</label>
+      </div>
+      <div id="captureControls" class="row" hidden>
+        <label>IQ sample rate (Msps, 0 = automatic)<input id="rate" type="number" step="any" min="0"></label>
+        <label id="antennaRow" hidden>Antenna <select id="antenna"></select></label>
       </div>
       <details id="advRadio"><summary>Advanced</summary>
         <div class="row">
-          <label>Sample rate (Msps, 0 = automatic)<input id="rate" type="number" step="any" min="0"></label>
           <label>Capture bandwidth (MHz, 0 = the mode's own)<input id="bw" type="number" step="any" min="0"></label>
           <label>Panel updates/s<select id="panelrate"><option>1</option><option selected>2</option><option>4</option></select></label>
         </div>

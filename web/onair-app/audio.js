@@ -20,7 +20,7 @@
       } catch (e) {
         // no worklet (old browser, or http without a secure context): a ScriptProcessor with the same ring
         const Ring = root.OnAirWorklet.Ring;
-        this.fallback = new Ring(this.ctx.sampleRate, 0.1, 0.4);
+        this.fallback = new Ring(this.ctx.sampleRate);
         this.fallback.gain = this.gain;
         const sp = this.ctx.createScriptProcessor(2048, 0, 1);
         sp.onaudioprocess = (ev) => this.fallback.pull(ev.outputBuffer.getChannelData(0));
