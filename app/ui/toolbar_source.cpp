@@ -141,11 +141,12 @@ static void bandwidthNow(App& a) {
 // ---- the sample rate of the radio for this mode: Auto (the mode's own rate), one of the rates that suit the radio and the mode, or a typed one
 static std::string mspsText(double hz) {
     char b[32];
-    snprintf(b, sizeof b, "%.3f", hz / 1e6);
+    const bool kilo = hz > 0 && hz < 1e6;
+    snprintf(b, sizeof b, "%.3f", hz / (kilo ? 1e3 : 1e6));
     std::string s = b;
     while (!s.empty() && s.back() == '0') s.pop_back();
     if (!s.empty() && s.back() == '.') s.pop_back();
-    return s + " Msps";
+    return s + (kilo ? " kSps" : " Msps");
 }
 static void manualRatePopup(App& a, const char* id, bool open, const RateLimits& L, double need);
 void chooseSampleRate(App& a, double hz) {
@@ -224,8 +225,10 @@ void sampleRateControl(App& a) {
             const bool sel = a.chosenRateHz > 0 && std::fabs(deliveredRate(L, a.chosenRateHz) - e.getHz) <= 1;
             if (ImGui::Selectable(label.c_str(), sel) && !sel) chooseSampleRate(a, e.getHz);
         }
-        ImGui::Separator();
-        if (ImGui::Selectable(tr("Manual…"))) openManual = true;
+        if (d.board != "nrspst" || L.ranges.empty()) {
+            ImGui::Separator();
+            if (ImGui::Selectable(tr("Manual…"))) openManual = true;
+        }
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
@@ -327,8 +330,10 @@ bool sampleRateAdvanced(App& a) {
                 const bool sel = std::fabs(deliveredRate(L, a.chosenRateHz) - e.getHz) <= 1;
                 if (ImGui::Selectable(label.c_str(), sel) && !sel) { chooseSampleRate(a, e.getHz); changed = true; }
             }
-            ImGui::Separator();
-            if (ImGui::Selectable(tr("Other…"))) openManual = true;
+            if (d.board != "nrspst" || L.ranges.empty()) {
+                ImGui::Separator();
+                if (ImGui::Selectable(tr("Other…"))) openManual = true;
+            }
             ImGui::EndCombo();
         }
         const RateCheck wc = checkManualRate(L, need, a.chosenRateHz);

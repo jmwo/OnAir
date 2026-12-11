@@ -79,16 +79,26 @@ OPTIONAL = {"iio": "ADI's libiio package (github.com/analogdevicesinc/libiio/rel
 allow_missing = os.environ.get("ONAIR_ALLOW_MISSING_RADIO_LIBS") == "1"
 links = []
 missing = []
+app_archs = set(run("lipo", "-archs", exe).split())
+radio_archs = {}
+
+def supports_app(path):
+    if not os.path.isfile(path):
+        return False
+    if path not in radio_archs:
+        radio_archs[path] = set(run("lipo", "-archs", path).split())
+    return app_archs <= radio_archs[path]
+
 HOMEBREW_LIB = [p for p in ("/opt/homebrew/lib", "/usr/local/lib") if os.path.isdir(p)]
 for stem in list(REQUIRED) + list(OPTIONAL):
     found = False
     for d in HOMEBREW_LIB:
         for src in sorted(glob.glob(os.path.join(d, "lib%s.*dylib" % stem)) + glob.glob(os.path.join(d, "lib%s*.dylib" % stem))):
             name = os.path.basename(src)
-            if name.endswith(".a"): continue
+            real = os.path.realpath(src)
+            if not supports_app(real): continue
             found = True   # also when an earlier stem's glob already copied it (libairspy*.dylib takes libairspyhf too)
             if os.path.exists(os.path.join(fw, name)): continue
-            real = os.path.realpath(src)
             if os.path.islink(src):
                 links.append((name, os.path.basename(real)))
                 if real not in done:
@@ -113,7 +123,7 @@ for name, target in links:
 # is rewritten to the bundled copy by the loop below like any other dependency. Required (brew install soapyremote) unless ONAIR_ALLOW_MISSING_RADIO_LIBS=1.
 modules = []
 sm_dir = os.path.join(fw, "SoapySDR", "modules")   # not "modules0.8": codesign reads a folder name with an extension as a bundle
-sm_src = [m for d in HOMEBREW_LIB for m in glob.glob(os.path.join(d, "SoapySDR", "modules*", "libremoteSupport.*")) if not m.endswith(".a")]
+sm_src = [m for d in HOMEBREW_LIB for m in glob.glob(os.path.join(d, "SoapySDR", "modules*", "libremoteSupport.*")) if not m.endswith(".a") and supports_app(os.path.realpath(m))]
 if sm_src:
     os.makedirs(sm_dir, exist_ok=True)
     dst = os.path.join(sm_dir, os.path.basename(sm_src[0]))

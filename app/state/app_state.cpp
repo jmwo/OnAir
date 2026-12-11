@@ -486,12 +486,17 @@ void applyBandwidth(App& a) {
     }
     // the rate chosen for this mode on this radio replaces the mode's own (Auto: nothing changes); one outside this radio's limits or below
     // what the mode needs now (a wider DVB channel) is not used, the control shows Auto
+    const auto& rateDevice = a.devices[a.devIdx];
+    const RateLimits rateLimits = rateLimitsOf(rateDevice);
+    const bool listedOnly = rateDevice.board == "nrspst" && !rateLimits.ranges.empty();
+    if (listedOnly) a.tune.sampleRate = deliveredRate(rateLimits, a.tune.sampleRate);
     a.autoRateHz = a.tune.sampleRate;
     a.chosenRateHz = 0;
     a.rateCtx = rateContext(a);
     if (const double want = savedSampleRate(a); want > 0 && (a.devices[a.devIdx].isRadio() || a.devices[a.devIdx].kind == DeviceInfo::Synthetic)) {   // (3.4: any saved rate is used; the driver decides)
-        const RateCheck c = rxApplyRate(a.tune, want, rateLimitsOf(a.devices[a.devIdx]), modeMinSampleRate(a));
-        if (c.ok) a.chosenRateHz = want;
+        const double supported = listedOnly ? deliveredRate(rateLimits, want) : want;
+        const RateCheck c = rxApplyRate(a.tune, supported, rateLimits, modeMinSampleRate(a));
+        if (c.ok) a.chosenRateHz = supported;
     }
     // the rate was lowered to the radio's top: a filter meant for the faster rate lets everything up to its edge fold into the band (the
     // 8-9 MHz filters of DTMB, analog TV, DVB-S and Iridium on a PlutoSDR's 4 Msps over USB); a rate the user raised: the mode's narrow filter

@@ -406,6 +406,17 @@ private:
 static void setCaps(DeviceInfo& d, const NrspInfo& i) {
     d.minRateHz = kMinRate;   // ASSUMED
     d.maxRateHz = kMaxRate;
+    d.rateRanges.clear();
+    // The WebSocket API reports the current rate but does not enumerate rates. Use the
+    // SDRconnect IQ rate steps for the identified RSPdx-R2.
+    if (i.activeDevice.find("RSPdxR2") != std::string::npos ||
+        i.activeDevice.find("RSPdx-R2") != std::string::npos) {
+        constexpr double ratesHz[] = {
+            62500, 125000, 250000, 500000, 1e6, 2e6, 2.048e6,
+            5e6, 6e6, 7e6, 8e6, 9e6, 10e6
+        };
+        for (const double hz : ratesHz) d.rateRanges.emplace_back(hz, hz);
+    }
     d.minFreqHz = 1e3;        // the datasheet: 1 kHz to 2 GHz
     d.maxFreqHz = 2e9;
     d.gainMinDb = 0;
